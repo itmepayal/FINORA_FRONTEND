@@ -1,0 +1,16 @@
+import { SairaText as Text } from "../../../components/SairaText";import { useRef, useState } from "react";import { Alert, View } from "react-native";import { router, useLocalSearchParams } from "expo-router";import { List } from "lucide-react-native";import * as DocumentPicker from "expo-document-picker";import * as FileSystem from "expo-file-system";import { useTransactions, type Transaction } from "../../../store/transactions";import { Action, Screen } from "../../../components/ui";import { C, Header, parseCsv, duplicateKey, ModalPreview, styles } from "../../../components/shared/UtilityScreenShared";
+
+
+
+export function EmptyTransactionsScreen() {
+  const { gallery } = useLocalSearchParams<{ gallery?: string }>();
+  const galleryPreview = __DEV__ && gallery === "1";
+  const transactions=useTransactions(s=>s.transactions), add=useTransactions(s=>s.add), accounts=useTransactions(s=>s.accounts), hideBalance=useTransactions(s=>s.preferences.hideBalance);
+  const [preview,setPreview]=useState<Omit<Transaction,"id">[]>([]); const [busy,setBusy]=useState(false); const committing=useRef(false);
+  const importFile=async()=>{try{setBusy(true);const picked=await DocumentPicker.getDocumentAsync({type:["text/csv","text/comma-separated-values","application/vnd.ms-excel"],copyToCacheDirectory:true}); if(picked.canceled)return; const file=picked.assets[0]; const content=await new FileSystem.File(file.uri).text(); const parsed=parseCsv(content,accounts.find((item)=>item.primary)?.name??accounts[0]?.name);const seen=new Set(transactions.map(duplicateKey));const unique=parsed.filter(item=>{const k=duplicateKey(item);if(seen.has(k))return false;seen.add(k);return true;});if(!unique.length){Alert.alert("Nothing to import","Every valid row is already in your transactions.");return;}setPreview(unique);}catch(e){Alert.alert("Import failed",e instanceof Error?e.message:"Could not read this CSV file.");}finally{setBusy(false);}};
+  const commit=()=>{if(committing.current||preview.length===0)return;committing.current=true;const count=preview.length;try{preview.forEach(add);setPreview([]);Alert.alert("Import complete",`${count} transaction${count===1?"":"s"} added.`);}catch(error){Alert.alert("Import failed",error instanceof Error?error.message:"Could not save these transactions.");}finally{committing.current=false;}};
+  if(transactions.length && !galleryPreview) return <View style={{flex:1,justifyContent:"center",alignItems:"center",gap:12,padding:24}}><List size={32} color={C.primary}/><Text style={styles.h2}>Transactions are available in Activity</Text><Action title="Open transactions" onPress={()=>router.replace("/screens/activity" as never)}/></View>;
+  return <Screen><Header title="Transactions"/><View style={styles.emptyWrap}><View style={styles.bigIcon}><List size={34} color={C.primary}/></View><Text style={styles.h2}>Abhi koi kharcha nahi</Text><Text style={styles.mutedCenter}>Pehlay kharcha jodein, yahan par hisaab dikhega.</Text></View><View style={styles.actions}><Action title="Add first expense" onPress={()=>router.push("/add-transaction" as never)}/><Action title={busy?"Reading file…":"Import from file"} secondary onPress={()=>void importFile()} disabled={busy}/></View>
+    <ModalPreview rows={preview} hideAmounts={hideBalance} onCancel={()=>setPreview([])} onConfirm={commit}/>
+  </Screen>;
+}

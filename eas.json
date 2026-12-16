@@ -1,0 +1,38 @@
+{
+  "cli": {
+    "version": ">= 16.0.0",
+    "appVersionSource": "remote"
+  },
+  "build": {
+    "development": {
+      "developmentClient": true,
+      "distribution": "internal",
+      "env": {
+        "EXPO_PUBLIC_ALLOW_CLEARTEXT": "true",
+        "EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID": "266841107618-i5vgcfmplh0e1vn1n4ou14aujk1ahear.apps.googleusercontent.com"
+      },
+      "android": {
+        "buildType": "apk"
+      }
+    },
+    "preview": {
+      "distribution": "internal",
+      "env": {
+        "EXPO_PUBLIC_ALLOW_CLEARTEXT": "true",
+        "EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID": "266841107618-i5vgcfmplh0e1vn1n4ou14aujk1ahear.apps.googleusercontent.com"
+      },
+      "android": {
+        "buildType": "apk"
+      }
+    },
+    "production": {
+      "autoIncrement": true,
+      "env": {
+        "EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID": "266841107618-i5vgcfmplh0e1vn1n4ou14aujk1ahear.apps.googleusercontent.com"
+      }
+    }
+  },
+  "submit": {
+    "production": {}
+  }
+}
