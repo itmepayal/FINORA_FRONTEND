@@ -14,6 +14,9 @@ export interface BackendGoal {
   progressPercent: number;
   currency: string;
   monthlyContribution: number | null;
+  monthlyRequired?: number | null;
+  monthlyRequiredPaise?: number | null;
+  isOverdue?: boolean;
   estimatedMonthsLeft: number | null;
   targetDate: string | null;
   icon: string;
@@ -51,6 +54,7 @@ export interface ListGoalsParams {
   search?: string;
   sortBy?: "createdAt" | "targetAmount" | "progress";
   sortOrder?: "asc" | "desc";
+  tzOffsetMinutes?: number;
 }
 
 export interface ListGoalsResponse {
@@ -86,6 +90,9 @@ export interface GoalProgressResponse {
   remainingPaise: number;
   progressPercent: number;
   monthlyContribution: number | null;
+  monthlyRequired?: number | null;
+  monthlyRequiredPaise?: number | null;
+  isOverdue?: boolean;
   estimatedMonthsLeft: number | null;
   status: GoalStatus;
   allocationCount: number;
@@ -120,6 +127,7 @@ export interface ContributeGoalPayload {
   direction: GoalAllocationDirection;
   note?: string | null;
   idempotencyKey?: string;
+  confirmOverTarget?: boolean;
 }
 
 export interface ContributeGoalResponse {
@@ -129,4 +137,5 @@ export interface ContributeGoalResponse {
 
 export interface UpdateGoalStatusPayload {
   status: GoalStatus;
+  archiveAction?: "release" | "keep_reserved";
 }

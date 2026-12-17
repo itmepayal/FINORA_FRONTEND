@@ -54,11 +54,9 @@ export function AccountScreen() {
   const [user, setUser] = useState<CachedAuthUser | null>(null);
   const [name, setName] = useState("");
   const [displayName, setDisplayName] = useState("");
-  const [openingBalance, setOpeningBalance] = useState("0");
   const [sessionCount, setSessionCount] = useState<number | null>(null);
 
   const [nameError, setNameError] = useState<string | undefined>();
-  const [balanceError, setBalanceError] = useState<string | undefined>();
 
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -70,7 +68,6 @@ export function AccountScreen() {
     setUser(u);
     setName(u.name ?? "");
     setDisplayName(u.displayName ?? "");
-    setOpeningBalance(String(u.openingBalance ?? 0));
   }, []);
 
   const loadAccount = useCallback(
@@ -133,14 +130,6 @@ export function AccountScreen() {
       setNameError(undefined);
     }
 
-    const parsedBalance = Number(openingBalance);
-    if (!Number.isFinite(parsedBalance)) {
-      setBalanceError("Opening balance must be a valid number.");
-      hasError = true;
-    } else {
-      setBalanceError(undefined);
-    }
-
     if (hasError) return;
 
     setSaving(true);
@@ -148,7 +137,6 @@ export function AccountScreen() {
       const updated = await updateMyProfile({
         name: trimmedName,
         ...(trimmedDisplay ? { displayName: trimmedDisplay } : {}),
-        openingBalance: parsedBalance,
       });
       applyUser(updated.user);
       toast.success("Account details updated");
@@ -377,19 +365,6 @@ export function AccountScreen() {
           onChangeText={setDisplayName}
           editable={!saving}
           placeholder="Optional display name"
-        />
-
-        <FormInput
-          label="Opening balance (INR)"
-          value={openingBalance}
-          onChangeText={(v) => {
-            setOpeningBalance(v);
-            if (balanceError) setBalanceError(undefined);
-          }}
-          error={balanceError}
-          keyboardType="numeric"
-          editable={!saving}
-          placeholder="0"
         />
 
         <Action

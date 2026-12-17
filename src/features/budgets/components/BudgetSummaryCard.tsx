@@ -26,8 +26,8 @@ export function BudgetSummaryCard({ percent, totalLimit, spent }: Props) {
         <Text style={styles.eyebrow}>Total budget</Text>
         <Text style={styles.total}>{formatCurrency(totalLimit)}</Text>
         <Text style={styles.spent}>Spent {formatCurrency(spent)}</Text>
-        <Text style={[styles.remaining, percent > 100 && { color: colors.expense }]}>
-          {percent > 100
+        <Text style={[styles.remaining, spent > totalLimit && { color: colors.expense }]}>
+          {spent > totalLimit
             ? `${formatCurrency(spent - totalLimit)} over budget`
             : `${formatCurrency(Math.max(totalLimit - spent, 0))} remaining`}
         </Text>

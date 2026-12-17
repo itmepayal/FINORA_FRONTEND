@@ -23,6 +23,7 @@ import { AddTransactionAmountAndCategory } from "../components/AddTransactionAmo
 import { AddTransactionOptionsCard } from "../components/AddTransactionOptionsCard";
 import { AddTransactionPickerSheet } from "../components/AddTransactionPickerSheet";
 import {
+  ADD_INCOME_CATEGORIES,
   ADD_TRANSACTION_CATEGORIES,
   PAYMENT_METHODS,
   formatTransactionDateLabel,
@@ -75,6 +76,17 @@ export function AddTransactionScreen() {
     return Array.from(merged);
   }, [effectiveBackendCategories, isAuthenticated]);
 
+  const incomeCategoryNames = useMemo(() => {
+    const defaults = ADD_INCOME_CATEGORIES.map((c) => c.name);
+    if (!isAuthenticated || effectiveBackendCategories.length === 0) return defaults;
+    const merged = new Set<string>();
+    effectiveBackendCategories
+      .filter((c) => c.kind === "income" || c.kind === "all")
+      .forEach((c) => merged.add(c.name));
+    defaults.forEach((name) => merged.add(name));
+    return Array.from(merged);
+  }, [effectiveBackendCategories, isAuthenticated]);
+
   const accountRecords = useMemo(
     () =>
       isAuthenticated
@@ -91,6 +103,8 @@ export function AddTransactionScreen() {
   );
   const accounts = useMemo(() => accountRecords.map((item) => item.name), [accountRecords]);
   const [type, setType] = useState<TransactionType>("expense");
+  const activeCategoryNames =
+    type === "income" ? incomeCategoryNames : expenseCategoryNames;
   const [amount, setAmount] = useState("");
   const [category, setCategory] = useState("Food");
   const [note, setNote] = useState("");
@@ -103,6 +117,7 @@ export function AddTransactionScreen() {
   const [saving, setSaving] = useState(false);
   const [pendingReceipt, setPendingReceipt] = useState<ReceiptUploadAsset | null>(null);
   const savingRef = useRef(false);
+  const idempotencyKeyRef = useRef<string>(Crypto.randomUUID());
 
   const account = accounts.includes(selectedAccount) ? selectedAccount : (accounts[0] ?? "");
   const toAccount =
@@ -145,7 +160,7 @@ export function AddTransactionScreen() {
       ).toISOString();
 
       if (isAuthenticated) {
-        const categoryName = type === "income" ? "Income" : type === "transfer" ? "Transfer" : category;
+        const categoryName = type === "transfer" ? "Transfer" : category;
         const resolvedCat = await resolveOrCreateCategoryId(categoryName, type, effectiveBackendCategories);
         if (resolvedCat.created) {
           addCategoryToCache(resolvedCat.created);
@@ -164,7 +179,7 @@ export function AddTransactionScreen() {
           occurredAt,
           paymentMethod: type === "transfer" ? "Transfer" : paymentMethod,
           note: note.trim() || null,
-          idempotencyKey: Crypto.randomUUID(),
+          idempotencyKey: idempotencyKeyRef.current,
         });
         if (pendingReceipt && created?.id) {
           await useAttachmentStore
@@ -176,11 +191,11 @@ export function AddTransactionScreen() {
       } else {
         addLocal({
           name: note.trim() || (type === "transfer" ? "Account transfer" : (selected?.name ?? category)),
-          category: type === "income" ? "Income" : type === "transfer" ? "Transfer" : category,
+          category: type === "transfer" ? "Transfer" : category,
           date: occurredAt,
           amount: type === "expense" ? -numericAmount : numericAmount,
           type,
-          icon: type === "income" ? "Income" : type === "transfer" ? "Transfer" : (selected?.name ?? category),
+          icon: type === "transfer" ? "Transfer" : (selected?.name ?? category),
           note: note.trim() || undefined,
           account,
           toAccount: type === "transfer" ? toAccount : undefined,
@@ -190,6 +205,7 @@ export function AddTransactionScreen() {
 
       setAmount("");
       setNote("");
+      idempotencyKeyRef.current = Crypto.randomUUID();
       toast.success(
         type === "expense"
           ? "Expense added to your activity."
@@ -250,7 +266,11 @@ export function AddTransactionScreen() {
                 accessibilityState={{ selected: value === type }}
                 onPress={() => {
                   setType(value);
-                  if (value !== "transfer" && category === "Transfer") setCategory("Food");
+                  if (value === "income" && !incomeCategoryNames.includes(category)) {
+                    setCategory(incomeCategoryNames[0] ?? "Salary");
+                  } else if (value === "expense" && !expenseCategoryNames.includes(category)) {
+                    setCategory(expenseCategoryNames[0] ?? "Food");
+                  }
                 }}
                 style={[styles.segmentItem, type === value && styles.segmentSelected]}
               >
@@ -265,7 +285,7 @@ export function AddTransactionScreen() {
             amount={amount}
             hideBalance={hideBalance}
             category={category}
-            categoryNames={expenseCategoryNames}
+            categoryNames={activeCategoryNames}
             onChangeAmount={setAmount}
             onSelectCategory={setCategory}
           />

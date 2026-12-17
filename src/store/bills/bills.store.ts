@@ -1,13 +1,20 @@
 import { create } from "zustand";
 import {
+  cancelSubscriptionApi,
   createBillApi,
   deleteBillApi,
   getBillByIdApi,
   getBillHistoryApi,
   getBillsApi,
+  getDeletedBillsApi,
   getOverdueBillsApi,
   getUpcomingBillsApi,
+  pauseSubscriptionApi,
   payBillApi,
+  restoreBillApi,
+  resumeSubscriptionApi,
+  snoozeBillApi,
+  undoBillPaymentApi,
   updateBillApi,
 } from "../../services/bills/bills.api";
 import type {
@@ -20,18 +27,18 @@ import type {
   PayBillResponse,
   UpdateBillPayload,
 } from "../../services/bills/bills.types";
-import { useAccountsStore } from "../accounts/accounts.store";
-import { useDashboardStore } from "../dashboard/dashboard.store";
-import { useTransactionStore } from "../transaction/transaction.store";
+import { refreshFinanceData } from "../financeRefresh";
 
 interface BillsStoreState {
   bills: BackendBill[];
   upcomingBills: BackendBill[];
   overdueBills: BackendBill[];
   paidHistory: BackendBill[];
+  deletedBills: BackendBill[];
   summary: BillsSummary | null;
   billsPagination: BillPaginationMeta | null;
   historyPagination: BillPaginationMeta | null;
+  deletedPagination: BillPaginationMeta | null;
   activeParams: ListBillsParams;
 
   selectedBillId: string | null;
@@ -40,6 +47,7 @@ interface BillsStoreState {
   isLoading: boolean;
   isRefreshing: boolean;
   isLoadingMoreHistory: boolean;
+  isLoadingDeleted: boolean;
   isLoadingDetails: boolean;
   isCreating: boolean;
   isUpdating: boolean;
@@ -52,11 +60,18 @@ interface BillsStoreState {
   clearError: () => void;
   fetchAllBillsData: (params?: ListBillsParams & { refresh?: boolean }) => Promise<void>;
   fetchMoreHistory: () => Promise<void>;
+  fetchDeletedBills: (page?: number) => Promise<void>;
   fetchBillById: (id: string) => Promise<BackendBill | null>;
   createBill: (payload: CreateBillPayload) => Promise<BackendBill>;
   updateBill: (id: string, payload: UpdateBillPayload) => Promise<BackendBill>;
   deleteBill: (id: string) => Promise<void>;
   payBill: (id: string, payload?: PayBillPayload) => Promise<PayBillResponse>;
+  pauseSubscription: (id: string) => Promise<BackendBill>;
+  resumeSubscription: (id: string) => Promise<BackendBill>;
+  cancelSubscription: (id: string, reason?: string | null) => Promise<BackendBill>;
+  restoreBill: (id: string) => Promise<BackendBill>;
+  snoozeBill: (id: string, snoozeDays?: number) => Promise<BackendBill>;
+  undoPayment: (id: string) => Promise<{ bill: BackendBill; undone: boolean }>;
   resetStore: () => void;
 }
 
@@ -65,9 +80,11 @@ export const useBillsStore = create<BillsStoreState>((set, get) => ({
   upcomingBills: [],
   overdueBills: [],
   paidHistory: [],
+  deletedBills: [],
   summary: null,
   billsPagination: null,
   historyPagination: null,
+  deletedPagination: null,
   activeParams: { page: 1, limit: 50 },
 
   selectedBillId: null,
@@ -76,6 +93,7 @@ export const useBillsStore = create<BillsStoreState>((set, get) => ({
   isLoading: false,
   isRefreshing: false,
   isLoadingMoreHistory: false,
+  isLoadingDeleted: false,
   isLoadingDetails: false,
   isCreating: false,
   isUpdating: false,
@@ -102,12 +120,14 @@ export const useBillsStore = create<BillsStoreState>((set, get) => ({
       error: null,
     });
     try {
-      const [listRes, upcomingRes, overdueRes, historyRes] = await Promise.all([
-        getBillsApi(merged),
-        getUpcomingBillsApi(30),
-        getOverdueBillsApi(),
-        getBillHistoryApi({ page: 1, limit: 20 }),
-      ]);
+      const [listRes, upcomingRes, overdueRes, historyRes, deletedRes] =
+        await Promise.all([
+          getBillsApi(merged),
+          getUpcomingBillsApi(30),
+          getOverdueBillsApi(),
+          getBillHistoryApi({ page: 1, limit: 20 }),
+          getDeletedBillsApi({ page: 1, limit: 50 }).catch(() => null),
+        ]);
       set({
         bills: listRes.items,
         summary: listRes.summary,
@@ -116,6 +136,12 @@ export const useBillsStore = create<BillsStoreState>((set, get) => ({
         overdueBills: overdueRes.items,
         paidHistory: historyRes.items,
         historyPagination: historyRes.pagination,
+        ...(deletedRes
+          ? {
+              deletedBills: deletedRes.items,
+              deletedPagination: deletedRes.pagination,
+            }
+          : {}),
       });
     } catch (err) {
       set({
@@ -129,7 +155,7 @@ export const useBillsStore = create<BillsStoreState>((set, get) => ({
   fetchMoreHistory: async () => {
     const { historyPagination, isLoadingMoreHistory } = get();
     if (isLoadingMoreHistory || !historyPagination?.hasNextPage) return;
-    set({ isLoadingMoreHistory: true });
+    set({ isLoadingMoreHistory: true, error: null });
     try {
       const nextPage = historyPagination.page + 1;
       const res = await getBillHistoryApi({ page: nextPage, limit: 20 });
@@ -141,8 +167,30 @@ export const useBillsStore = create<BillsStoreState>((set, get) => ({
           historyPagination: res.pagination,
         };
       });
+    } catch (err) {
+      set({
+        error: err instanceof Error ? err.message : "Could not load more history.",
+      });
     } finally {
       set({ isLoadingMoreHistory: false });
+    }
+  },
+
+  fetchDeletedBills: async (page = 1) => {
+    set({ isLoadingDeleted: true, error: null });
+    try {
+      const res = await getDeletedBillsApi({ page, limit: 50 });
+      set({
+        deletedBills: res.items,
+        deletedPagination: res.pagination,
+      });
+    } catch (err) {
+      set({
+        error:
+          err instanceof Error ? err.message : "Could not load deleted bills.",
+      });
+    } finally {
+      set({ isLoadingDeleted: false });
     }
   },
 
@@ -175,7 +223,7 @@ export const useBillsStore = create<BillsStoreState>((set, get) => ({
     set({ isCreating: true, error: null });
     try {
       const created = await createBillApi(payload);
-      await get().fetchAllBillsData();
+      await refreshFinanceData();
       return created;
     } catch (err) {
       set({
@@ -191,7 +239,7 @@ export const useBillsStore = create<BillsStoreState>((set, get) => ({
     set({ isUpdating: true, error: null });
     try {
       const updated = await updateBillApi(id, payload);
-      const tasks: Array<Promise<unknown>> = [get().fetchAllBillsData()];
+      const tasks: Promise<unknown>[] = [refreshFinanceData()];
       if (get().selectedBillId === id) {
         tasks.push(get().fetchBillById(id));
       }
@@ -220,7 +268,7 @@ export const useBillsStore = create<BillsStoreState>((set, get) => ({
           ? { selectedBillId: null, selectedBill: null }
           : {}),
       }));
-      await get().fetchAllBillsData();
+      await refreshFinanceData();
     } catch (err) {
       set({
         error: err instanceof Error ? err.message : "Could not delete bill.",
@@ -235,20 +283,7 @@ export const useBillsStore = create<BillsStoreState>((set, get) => ({
     set({ isPaying: true, error: null });
     try {
       const res = await payBillApi(id, payload);
-      const tasks: Array<Promise<unknown>> = [
-        get().fetchAllBillsData(),
-        useDashboardStore.getState().fetchOverview().catch(() => undefined),
-        useAccountsStore.getState().fetchAccounts().catch(() => undefined),
-        useAccountsStore.getState().fetchAccountsSummary().catch(() => undefined),
-        useTransactionStore
-          .getState()
-          .fetchTransactions({ reset: true })
-          .catch(() => undefined),
-        useTransactionStore
-          .getState()
-          .fetchTransactionSummary()
-          .catch(() => undefined),
-      ];
+      const tasks: Promise<unknown>[] = [refreshFinanceData()];
       if (get().selectedBillId === id) {
         tasks.push(get().fetchBillById(id));
       }
@@ -264,20 +299,137 @@ export const useBillsStore = create<BillsStoreState>((set, get) => ({
     }
   },
 
+  pauseSubscription: async (id) => {
+    set({ isUpdating: true, error: null });
+    try {
+      const updated = await pauseSubscriptionApi(id);
+      await Promise.all([
+        refreshFinanceData(),
+        ...(get().selectedBillId === id ? [get().fetchBillById(id)] : []),
+      ]);
+      return updated;
+    } catch (err) {
+      set({
+        error: err instanceof Error ? err.message : "Could not pause subscription.",
+      });
+      throw err;
+    } finally {
+      set({ isUpdating: false });
+    }
+  },
+
+  resumeSubscription: async (id) => {
+    set({ isUpdating: true, error: null });
+    try {
+      const updated = await resumeSubscriptionApi(id);
+      await Promise.all([
+        refreshFinanceData(),
+        ...(get().selectedBillId === id ? [get().fetchBillById(id)] : []),
+      ]);
+      return updated;
+    } catch (err) {
+      set({
+        error: err instanceof Error ? err.message : "Could not resume subscription.",
+      });
+      throw err;
+    } finally {
+      set({ isUpdating: false });
+    }
+  },
+
+  cancelSubscription: async (id, reason) => {
+    set({ isUpdating: true, error: null });
+    try {
+      const updated = await cancelSubscriptionApi(id, reason);
+      await Promise.all([
+        refreshFinanceData(),
+        ...(get().selectedBillId === id ? [get().fetchBillById(id)] : []),
+      ]);
+      return updated;
+    } catch (err) {
+      set({
+        error: err instanceof Error ? err.message : "Could not cancel subscription.",
+      });
+      throw err;
+    } finally {
+      set({ isUpdating: false });
+    }
+  },
+
+  restoreBill: async (id) => {
+    set({ isUpdating: true, error: null });
+    try {
+      const restored = await restoreBillApi(id);
+      set((state) => ({
+        deletedBills: state.deletedBills.filter((b) => b._id !== id),
+      }));
+      await refreshFinanceData();
+      return restored;
+    } catch (err) {
+      set({
+        error: err instanceof Error ? err.message : "Could not restore bill.",
+      });
+      throw err;
+    } finally {
+      set({ isUpdating: false });
+    }
+  },
+
+  snoozeBill: async (id, snoozeDays = 1) => {
+    set({ isUpdating: true, error: null });
+    try {
+      const updated = await snoozeBillApi(id, snoozeDays);
+      await Promise.all([
+        refreshFinanceData(),
+        ...(get().selectedBillId === id ? [get().fetchBillById(id)] : []),
+      ]);
+      return updated;
+    } catch (err) {
+      set({
+        error: err instanceof Error ? err.message : "Could not snooze bill reminder.",
+      });
+      throw err;
+    } finally {
+      set({ isUpdating: false });
+    }
+  },
+
+  undoPayment: async (id) => {
+    set({ isUpdating: true, error: null });
+    try {
+      const res = await undoBillPaymentApi(id);
+      await Promise.all([
+        refreshFinanceData(),
+        ...(get().selectedBillId === id ? [get().fetchBillById(id)] : []),
+      ]);
+      return res;
+    } catch (err) {
+      set({
+        error: err instanceof Error ? err.message : "Could not undo payment.",
+      });
+      throw err;
+    } finally {
+      set({ isUpdating: false });
+    }
+  },
+
   resetStore: () =>
     set({
       bills: [],
       upcomingBills: [],
       overdueBills: [],
       paidHistory: [],
+      deletedBills: [],
       summary: null,
       billsPagination: null,
       historyPagination: null,
+      deletedPagination: null,
       selectedBillId: null,
       selectedBill: null,
       isLoading: false,
       isRefreshing: false,
       isLoadingMoreHistory: false,
+      isLoadingDeleted: false,
       isLoadingDetails: false,
       isCreating: false,
       isUpdating: false,

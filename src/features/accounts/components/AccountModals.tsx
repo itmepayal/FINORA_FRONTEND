@@ -10,10 +10,12 @@ import {
   styles,
   todayIso,
 } from "../../../components/shared/FeatureScreenShared";
-import type {
-  FinanceAccount,
-  Liability,
-  Transaction,
+import {
+  fromPaise,
+  toPaise,
+  type FinanceAccount,
+  type Liability,
+  type Transaction,
 } from "../../../store/transactions";
 import { getTransactionsApi } from "../../../services/transaction/transaction.api";
 import { mapBackendTransactionToUi } from "../../../services/transaction/transaction.service";
@@ -29,6 +31,7 @@ type EditorSheetProps = {
   balance: string;
   primary: boolean;
   hideBalance: boolean;
+  saving?: boolean;
   onChangeName: (value: string) => void;
   onChangeKind: (value: FinanceAccount["kind"]) => void;
   onChangeBalance: (value: string) => void;
@@ -45,6 +48,7 @@ export function AccountEditorSheet({
   balance,
   primary,
   hideBalance,
+  saving = false,
   onChangeName,
   onChangeKind,
   onChangeBalance,
@@ -81,24 +85,35 @@ export function AccountEditorSheet({
           />
         ))}
       </View>
-      <FormInput
-        label={
-          editing ? "Current balance (₹, read-only)" : "Opening balance (₹)"
-        }
-        value={balance}
-        onChangeText={onChangeBalance}
-        keyboardType="decimal-pad"
-        secureTextEntry={hideBalance}
-        editable={!editing}
-        placeholder="0"
-      />
+      {!editing ? (
+        <FormInput
+          label="Opening Balance (INR)"
+          description="Enter the amount currently available in this account."
+          value={balance}
+          onChangeText={onChangeBalance}
+          keyboardType="decimal-pad"
+          secureTextEntry={hideBalance}
+          placeholder="0"
+          editable={!saving}
+        />
+      ) : null}
       <Chip
         text={primary ? "✓ Primary account" : "Set as primary"}
         active={primary}
         onPress={onTogglePrimary}
       />
       <Action
-        title={editing ? "Save changes" : "Add account"}
+        title={
+          saving
+            ? editing
+              ? "Saving..."
+              : "Creating account..."
+            : editing
+              ? "Save changes"
+              : "Add account"
+        }
+        loading={saving}
+        disabled={saving}
         onPress={onSave}
       />
     </Sheet>
@@ -350,17 +365,25 @@ export function AccountTransferSheet({
 
 type DetailsSheetProps = {
   details: FinanceAccount | null;
+  openingBalance?: number;
   transactions: Transaction[];
   isAuthenticated?: boolean;
   money: (amount: number) => string;
+  onEdit?: () => void;
+  onAdjustBalance?: () => void;
+  onDelete?: () => void;
   onClose: () => void;
 };
 
 export function AccountDetailsSheet({
   details,
+  openingBalance,
   transactions,
   isAuthenticated = false,
   money,
+  onEdit,
+  onAdjustBalance,
+  onDelete,
   onClose,
 }: DetailsSheetProps) {
   const [remoteItems, setRemoteItems] = useState<Transaction[]>([]);
@@ -369,14 +392,19 @@ export function AccountDetailsSheet({
   const [hasMore, setHasMore] = useState(false);
 
   useEffect(() => {
+    let active = true;
     if (!details || !isAuthenticated) {
+      return () => {
+        active = false;
+      };
+    }
+    void Promise.resolve().then(() => {
+      if (!active) return;
       setRemoteItems([]);
       setHasMore(false);
       setPage(1);
-      return;
-    }
-    let active = true;
-    setLoading(true);
+      setLoading(true);
+    });
     void getTransactionsApi({
       accountId: details.id,
       page: 1,
@@ -449,8 +477,28 @@ export function AccountDetailsSheet({
         <>
           <Text style={styles.summaryAmount}>{money(details.balance)}</Text>
           <Text style={styles.caption}>
-            Current balance · Activity below is loaded for this account.
+            Current balance
+            {openingBalance !== undefined
+              ? ` · Opening balance: ${money(openingBalance)}`
+              : ""}
           </Text>
+          {onAdjustBalance || onEdit || onDelete ? (
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: spacing.xs }}>
+              {onAdjustBalance ? (
+                <Action
+                  title="Adjust / Reconcile balance"
+                  secondary
+                  onPress={onAdjustBalance}
+                />
+              ) : null}
+              {onEdit ? (
+                <Action title="Edit" secondary onPress={onEdit} />
+              ) : null}
+              {onDelete ? (
+                <Action title="Delete" destructive onPress={onDelete} />
+              ) : null}
+            </View>
+          ) : null}
           {loading && matching.length === 0 ? (
             <ActivityIndicator size="small" color={colors.primary} />
           ) : null}
@@ -614,6 +662,111 @@ export function AccountVerificationSheet({
               onPress={() => void initiateRpd(account.id)}
             />
           ) : null}
+        </>
+      ) : null}
+    </Sheet>
+  );
+}
+
+export function AccountAdjustBalanceSheet({
+  account,
+  actualBalance,
+  reason = "",
+  hideBalance,
+  saving = false,
+  money,
+  onChangeActualBalance,
+  onChangeReason,
+  onConfirm,
+  onClose,
+}: {
+  account: FinanceAccount | null;
+  actualBalance: string;
+  reason?: string;
+  hideBalance: boolean;
+  saving?: boolean;
+  money: (amount: number) => string;
+  onChangeActualBalance: (value: string) => void;
+  onChangeReason?: (value: string) => void;
+  onConfirm: () => void;
+  onClose: () => void;
+}) {
+  const currentPaise = toPaise(account?.balance ?? 0);
+  const trimmedActual = actualBalance.trim();
+  const hasValidFormat = /^-?\d+(\.\d{1,2})?$/.test(trimmedActual);
+  const parsedActual = hasValidFormat ? Number(trimmedActual) : NaN;
+  const hasValidInput = hasValidFormat && Number.isFinite(parsedActual);
+  const targetPaise = hasValidInput ? toPaise(parsedActual) : currentPaise;
+  const diffPaise = targetPaise - currentPaise;
+  const diffAmount = fromPaise(diffPaise);
+
+  return (
+    <Sheet
+      visible={!!account}
+      title={account ? `Adjust ${account.name}` : "Adjust / Reconcile balance"}
+      onClose={onClose}
+    >
+      {account ? (
+        <>
+          <Card style={s.previewCard}>
+            <View style={styles.rowBetween}>
+              <Text style={styles.caption}>Current tracked balance</Text>
+              <Text style={styles.cardTitle}>{money(account.balance)}</Text>
+            </View>
+            {hasValidInput ? (
+              <View style={styles.rowBetween}>
+                <Text style={styles.caption}>Difference</Text>
+                <Text
+                  style={[
+                    styles.cardTitle,
+                    {
+                      color:
+                        diffPaise > 0
+                          ? colors.income
+                          : diffPaise < 0
+                            ? colors.expense
+                            : colors.textMuted,
+                    },
+                  ]}
+                >
+                  {diffPaise > 0 ? "+" : diffPaise < 0 ? "−" : ""}
+                  {money(Math.abs(diffAmount))}
+                </Text>
+              </View>
+            ) : null}
+          </Card>
+
+          <FormInput
+            label="Actual balance (INR)"
+            value={actualBalance}
+            onChangeText={onChangeActualBalance}
+            keyboardType="decimal-pad"
+            secureTextEntry={hideBalance}
+            placeholder={String(account.balance)}
+            editable={!saving}
+          />
+
+          {onChangeReason ? (
+            <FormInput
+              label="Reason (optional)"
+              value={reason}
+              onChangeText={onChangeReason}
+              placeholder="e.g., Bank statement reconciliation"
+              editable={!saving}
+            />
+          ) : null}
+
+          <Text style={s.warningText}>
+            This will create a balance adjustment entry. It will not modify your
+            historical transactions.
+          </Text>
+
+          <Action
+            title={saving ? "Adjusting..." : "Confirm balance adjustment"}
+            loading={saving}
+            disabled={saving || !hasValidInput || diffPaise === 0}
+            onPress={onConfirm}
+          />
         </>
       ) : null}
     </Sheet>

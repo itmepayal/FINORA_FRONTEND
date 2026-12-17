@@ -14,11 +14,17 @@ export interface BudgetCategoryRef {
   kind: string;
 }
 
+export type BudgetScopeType = "categories" | "all";
+
 export interface BackendBudget {
   _id: string;
   userId: string;
+  scopeType?: BudgetScopeType;
+  needsScopeSelection?: boolean;
   categoryId: string | null;
+  categoryIds?: string[];
   category: BudgetCategoryRef | null;
+  categories?: BudgetCategoryRef[];
   name: string | null;
   limitAmount: number;
   limitPaise: number;
@@ -62,6 +68,7 @@ export interface ListBudgetsParams {
   search?: string;
   sortBy?: "createdAt" | "limitAmount" | "utilization";
   sortOrder?: "asc" | "desc";
+  tzOffsetMinutes?: number;
 }
 
 export interface ListBudgetsResponse {
@@ -72,6 +79,7 @@ export interface ListBudgetsResponse {
 export interface BudgetSummaryParams {
   period?: BackendBudgetPeriod;
   month?: string;
+  tzOffsetMinutes?: number;
 }
 
 export interface BudgetStatusCounts {
@@ -119,6 +127,8 @@ export interface BudgetDetailResponse {
 }
 
 export interface CreateBudgetPayload {
+  scopeType?: BudgetScopeType;
+  categoryIds?: string[];
   categoryId?: string | null;
   name?: string | null;
   limitAmount: number;
@@ -132,6 +142,8 @@ export interface CreateBudgetPayload {
 }
 
 export interface UpdateBudgetPayload {
+  scopeType?: BudgetScopeType;
+  categoryIds?: string[];
   categoryId?: string | null;
   name?: string | null;
   limitAmount?: number;

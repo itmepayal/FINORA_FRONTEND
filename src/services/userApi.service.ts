@@ -20,6 +20,8 @@ import { useBudgetStore } from "../store/budgets/budget.store";
 import { useGoalsStore } from "../store/goals/goals.store";
 import { useSyncStore } from "../store/sync/sync.store";
 import { useSettingsStore } from "../store/settings/settings.store";
+import { useAccountsStore } from "../store/accounts/accounts.store";
+import { useTransactionStore } from "../store/transaction/transaction.store";
 
 export interface AuthResponseData {
   user: CachedAuthUser;
@@ -243,6 +245,8 @@ function resetAllUserStores(): void {
   useGoalsStore.getState().resetStore();
   useSyncStore.getState().resetSyncState();
   useSettingsStore.getState().resetSettingsState();
+  useAccountsStore.getState().resetStore();
+  useTransactionStore.getState().resetStore();
 }
 
 export async function deleteMyAccount(): Promise<void> {

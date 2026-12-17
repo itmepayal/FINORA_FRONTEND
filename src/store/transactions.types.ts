@@ -8,12 +8,16 @@ export type Transaction = {
   /** Expenses are negative, income positive, transfers positive and excluded from net totals. */
   amount: number;
   type: TransactionType;
+  ledgerType?: string;
   icon: string;
   note?: string;
   account?: string;
   toAccount?: string;
   paymentMethod?: string;
   receiptUri?: string;
+  relatedEntityType?: string | null;
+  relatedEntityId?: string | null;
+  billId?: string | null;
 };
 export type BudgetPeriod = "monthly" | "weekly" | "custom";
 export type Budget = { id: string; category: string; limit: number; period: BudgetPeriod; startDate?: string; endDate?: string };

@@ -1,5 +1,6 @@
 import type { BackendAccount } from "../accounts/accounts.types";
 import type { BackendBudget } from "../budgets/budgets.types";
+import type { LedgerTransactionType } from "../transaction/transaction.types";
 
 export type CashflowRange = "1W" | "1M" | "3M" | "6M" | "1Y";
 
@@ -16,7 +17,7 @@ export interface DashboardCashflowParams {
 export interface DashboardRecentTransaction {
   _id: string;
   name: string;
-  type: "income" | "expense" | "transfer" | "opening_balance" | "liability_payment";
+  type: LedgerTransactionType;
   amount: number;
   amountPaise: number;
   currency?: string;
@@ -58,6 +59,21 @@ export interface DashboardCurrencyBalance {
   accountCount: number;
 }
 
+export interface SafeToSpendBreakdown {
+  availableBalance: number;
+  availableBalancePaise: number;
+  overdueUnpaidBills?: number;
+  overdueUnpaidBillsPaise?: number;
+  upcomingBillsDueThisMonth: number;
+  upcomingBillsDueThisMonthPaise: number;
+  minBuffer: number;
+  minBufferPaise: number;
+  isCustomBuffer: boolean;
+  remainingDaysInMonth: number;
+  safeToSpendToday: number;
+  safeToSpendTodayPaise: number;
+}
+
 export interface DashboardOverviewResponse {
   accounts: {
     totalBalance: number;
@@ -84,6 +100,7 @@ export interface DashboardOverviewResponse {
     netCashflowPaise: number;
     safeToSpendToday: number;
     safeToSpendTodayPaise: number;
+    safeToSpendBreakdown?: SafeToSpendBreakdown;
   };
   recentTransactions: DashboardRecentTransaction[];
   spendingBreakdown: DashboardSpendingCategory[];

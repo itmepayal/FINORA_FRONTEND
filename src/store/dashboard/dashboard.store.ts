@@ -9,6 +9,7 @@ import type {
   DashboardOverviewParams,
   DashboardOverviewResponse,
 } from "../../services/dashboard/dashboard.types";
+import { onTransactionMutated } from "../../services/transaction/transactionEvents";
 
 interface DashboardStoreState {
   overview: DashboardOverviewResponse | null;
@@ -129,3 +130,10 @@ export const useDashboardStore = create<DashboardStoreState>((set, get) => ({
     });
   },
 }));
+
+onTransactionMutated(async () => {
+  const state = useDashboardStore.getState();
+  if (state.overview || state.cashflow) {
+    await state.refreshDashboard();
+  }
+});

@@ -1,4 +1,5 @@
-import { ActivityIndicator, StyleSheet, View } from "react-native";
+import { ActivityIndicator, Pressable, StyleSheet, View } from "react-native";
+import { Trash2 } from "lucide-react-native";
 import { SairaText as Text } from "../../../components/SairaText";
 import { Action, Card, Progress } from "../../../components/ui";
 import {
@@ -29,6 +30,7 @@ type Props = {
   onRetry: () => void;
   onLoadMore: () => void;
   onChangeStatus: (status: GoalStatus) => void;
+  onDeleteContribution?: (contribution: GoalContribution) => void;
   onEdit: () => void;
   onDelete: () => void;
   onClose: () => void;
@@ -48,6 +50,7 @@ export function GoalDetailsSheet({
   onRetry,
   onLoadMore,
   onChangeStatus,
+  onDeleteContribution,
   onEdit,
   onDelete,
   onClose,
@@ -90,10 +93,20 @@ export function GoalDetailsSheet({
             <View style={shared.rowBetween}>
               <Text style={shared.caption}>
                 {remaining <= 0
-                  ? "Target reached"
+                  ? "Completed · ₹0/mo"
                   : `${money(remaining)} remaining`}
               </Text>
-              {monthsLeft !== null && remaining > 0 ? (
+              {remaining > 0 && goal.isOverdue ? (
+                <Text style={[shared.caption, { color: colors.expense }]}>
+                  Overdue · {money(goal.monthlyRequired ?? remaining)}
+                </Text>
+              ) : remaining > 0 &&
+                typeof goal.monthlyRequired === "number" &&
+                goal.monthlyRequired > 0 ? (
+                <Text style={shared.caption}>
+                  {money(goal.monthlyRequired)}/mo required
+                </Text>
+              ) : monthsLeft !== null && remaining > 0 ? (
                 <Text style={shared.caption}>~{monthsLeft} mo left</Text>
               ) : null}
             </View>
@@ -152,20 +165,32 @@ export function GoalDetailsSheet({
                     {item.note ? ` · ${item.note}` : ""}
                   </Text>
                 </View>
-                <Text
-                  style={[
-                    s.amount,
-                    {
-                      color:
-                        item.direction === "allocate"
-                          ? colors.income
-                          : colors.expense,
-                    },
-                  ]}
-                >
-                  {item.direction === "allocate" ? "+" : "−"}
-                  {money(item.amount)}
-                </Text>
+                <View style={s.contribRight}>
+                  <Text
+                    style={[
+                      s.amount,
+                      {
+                        color:
+                          item.direction === "allocate"
+                            ? colors.income
+                            : colors.expense,
+                      },
+                    ]}
+                  >
+                    {item.direction === "allocate" ? "+" : "−"}
+                    {money(item.amount)}
+                  </Text>
+                  {onDeleteContribution ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Delete contribution"
+                      hitSlop={8}
+                      onPress={() => onDeleteContribution(item)}
+                    >
+                      <Trash2 size={16} color={colors.expense} />
+                    </Pressable>
+                  ) : null}
+                </View>
               </View>
             ))
           )}
@@ -205,6 +230,7 @@ const s = StyleSheet.create({
   section: { gap: spacing.xs },
   errorText: { color: colors.expense, ...typography.caption },
   meta: { flex: 1, minWidth: 0 },
+  contribRight: { flexDirection: "row", alignItems: "center", gap: spacing.sm },
   amount: { ...typography.numeric },
   actions: { flexDirection: "row", gap: spacing.sm },
   flex: { flex: 1 },

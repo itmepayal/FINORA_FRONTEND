@@ -1,4 +1,9 @@
-import { transactionType } from "../../store/transactions";
+import { transactionType, type Transaction } from "../../store/transactions";
+import {
+  classifyLedgerTransaction,
+  getLedgerTransactionLabel,
+} from "../../services/transaction/transaction.service";
+import type { DashboardOverviewResponse } from "../../services/dashboard/dashboard.types";
 
 export const RANGES = ["1W", "1M", "3M", "6M", "1Y"] as const;
 export type Range = (typeof RANGES)[number];
@@ -21,6 +26,42 @@ export const sumExpenses = (items: Tx[], matches: (date: Date) => boolean) =>
 
 export const dayLabel = (date: Date) =>
   date.toLocaleDateString("en-IN", { day: "numeric", month: "short" });
+
+export function resolveDashboardRecentTransactions(params: {
+  isAuthenticated: boolean;
+  overview: DashboardOverviewResponse | null;
+  activeTransactions: Transaction[];
+}): Transaction[] {
+  const { isAuthenticated, overview, activeTransactions } = params;
+  if (isAuthenticated && overview) {
+    const catNames = new Map(
+      overview.spendingBreakdown.map((c) => [c.categoryId, c.name]),
+    );
+    return (overview.recentTransactions ?? []).map((tx) => {
+      const classified = classifyLedgerTransaction({
+        type: tx.type,
+        amount: tx.amount,
+        fromAccountId: tx.fromAccountId,
+        toAccountId: tx.toAccountId,
+      });
+      return {
+        id: tx._id,
+        name: tx.name,
+        category:
+          (tx.categoryId && catNames.get(tx.categoryId)) ||
+          getLedgerTransactionLabel(tx.type),
+        date: tx.occurredAt,
+        amount: classified.signedAmount,
+        type: classified.uiType,
+        ledgerType: tx.type,
+        icon: "receipt",
+      };
+    });
+  }
+  return [...activeTransactions]
+    .sort((a, b) => +new Date(b.date) - +new Date(a.date))
+    .slice(0, 4);
+}
 
 const monthLabel = (date: Date) =>
   date.toLocaleDateString("en-IN", { month: "short", year: "2-digit" });

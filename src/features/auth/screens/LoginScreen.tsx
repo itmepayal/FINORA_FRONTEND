@@ -12,6 +12,7 @@ import { LoginForm } from "../components/LoginForm";
 import { useLoginValidation } from "../hooks/useLoginValidation";
 import { signInWithGoogle } from "../services/googleAuth.service";
 import { loginWithEmail } from "../../../services/userApi.service";
+import { useAuthStore } from "../../../store/auth/auth.store";
 import { useTranslation } from "../../../i18n";
 import { authStyles as styles } from "../styles/auth.styles";
 
@@ -19,7 +20,7 @@ export function LoginScreen() {
   const { showMessage } = useFeedback();
   const { t } = useTranslation();
   const [enter] = useState(() => new Animated.Value(0));
-  const [googleLoading, setGoogleLoading] = useState(false);
+  const [isGoogleLoading, setIsGoogleLoading] = useState(false);
   const googleBusyRef = useRef(false);
 
   useEffect(() => {
@@ -46,10 +47,12 @@ export function LoginScreen() {
 
   const onAuthenticatedSubmit = useCallback(
     async (normalizedEmail: string, password: string) => {
+      useAuthStore.getState().beginAuthentication();
       try {
         await loginWithEmail(normalizedEmail, password);
-        router.replace("/(tabs)" as never);
+        await useAuthStore.getState().completeAuthentication();
       } catch (error) {
+        useAuthStore.getState().cancelAuthentication();
         showMessage({
           title: t("auth.loginFailed"),
           message:
@@ -64,33 +67,48 @@ export function LoginScreen() {
   );
 
   const form = useLoginValidation({ onAuthenticatedSubmit });
+  const isLoginLoading = form.submitting;
 
   const onGoogleSignIn = useCallback(async () => {
-    if (googleBusyRef.current || form.submitting) return;
+    if (googleBusyRef.current) return;
     googleBusyRef.current = true;
-    setGoogleLoading(true);
+    setIsGoogleLoading(true);
+    useAuthStore.getState().beginAuthentication();
     try {
       const result = await signInWithGoogle();
       if (result.status === "success") {
-        router.replace("/(tabs)" as never);
-      } else if (result.status === "unavailable") {
-        showMessage({
-          title: "Google Sign-In unavailable",
-          message: result.reason,
-          variant: "info",
-        });
-      } else if (result.status === "error") {
-        showMessage({
-          title: "Google Sign-In failed",
-          message: result.message,
-          variant: "error",
-        });
+        await useAuthStore.getState().completeAuthentication();
+      } else {
+        useAuthStore.getState().cancelAuthentication();
+        if (result.status === "unavailable") {
+          showMessage({
+            title: "Google Sign-In unavailable",
+            message: result.reason,
+            variant: "info",
+          });
+        } else if (result.status === "error") {
+          showMessage({
+            title: "Google Sign-In failed",
+            message: result.message,
+            variant: "error",
+          });
+        }
       }
+    } catch (error) {
+      useAuthStore.getState().cancelAuthentication();
+      showMessage({
+        title: "Google Sign-In failed",
+        message:
+          error instanceof Error
+            ? error.message
+            : "Unable to connect to Google Sign-In. Please try again.",
+        variant: "error",
+      });
     } finally {
       googleBusyRef.current = false;
-      setGoogleLoading(false);
+      setIsGoogleLoading(false);
     }
-  }, [form.submitting, showMessage]);
+  }, [showMessage]);
 
   return (
     <Screen>
@@ -111,8 +129,8 @@ export function LoginScreen() {
               email={form.email}
               password={form.password}
               errors={form.errors}
-              submitting={form.submitting || googleLoading}
-              canSubmit={form.canSubmit && !googleLoading}
+              submitting={isLoginLoading}
+              canSubmit={form.canSubmit}
               onChangeEmail={form.onChangeEmail}
               onChangePassword={form.onChangePassword}
               onBlurEmail={form.onBlurEmail}
@@ -123,8 +141,7 @@ export function LoginScreen() {
             <AuthDivider />
 
             <GoogleSignInButton
-              loading={googleLoading}
-              disabled={form.submitting}
+              loading={isGoogleLoading}
               onPress={() => void onGoogleSignIn()}
             />
           </Animated.View>

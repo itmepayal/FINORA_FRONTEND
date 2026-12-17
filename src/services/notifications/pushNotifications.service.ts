@@ -1,6 +1,7 @@
 import Constants, { ExecutionEnvironment } from "expo-constants";
 import * as Network from "expo-network";
 import * as Notifications from "expo-notifications";
+import { AndroidImportance } from "expo-notifications";
 import * as SecureStore from "expo-secure-store";
 import { Linking, Platform } from "react-native";
 import { useNotificationStore } from "../../store/notifications/notifications.store";
@@ -36,19 +37,17 @@ export async function setupAndroidChannels(): Promise<void> {
   await Notifications.setNotificationChannelAsync(ANDROID_CHANNEL_DEFAULT, {
     name: "Finora Alerts",
     description: "Transactions, budgets, bills, and financial goal updates",
-    importance: Notifications.AndroidImportance.HIGH,
+    importance: AndroidImportance.HIGH,
     vibrationPattern: [0, 200, 150, 200],
     lightColor: "#10B981",
-    sound: "default",
   });
 
   await Notifications.setNotificationChannelAsync(ANDROID_CHANNEL_SECURITY, {
     name: "Security & Account Verification",
     description: "Important security alerts and bank verification updates",
-    importance: Notifications.AndroidImportance.MAX,
+    importance: AndroidImportance.MAX,
     vibrationPattern: [0, 250, 200, 250],
     lightColor: "#EF4444",
-    sound: "default",
   });
 }
 

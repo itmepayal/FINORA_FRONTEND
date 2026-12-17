@@ -11,6 +11,15 @@ export const ADD_TRANSACTION_CATEGORIES = [
   { name: "Others" },
 ] as const;
 
+export const ADD_INCOME_CATEGORIES = [
+  { name: "Salary" },
+  { name: "Freelance" },
+  { name: "Bonus" },
+  { name: "Business Income" },
+  { name: "Investment" },
+  { name: "Other Income" },
+] as const;
+
 export const PAYMENT_METHODS = ["UPI", "Card", "Cash", "Bank transfer"] as const;
 
 export type AddTransactionPicker = "date" | "account" | "destination" | "payment" | null;

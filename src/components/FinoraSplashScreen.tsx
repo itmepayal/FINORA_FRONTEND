@@ -5,8 +5,7 @@ import { router, useLocalSearchParams } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { FinoraLogo } from "./FinoraBrand";
 import { fontFamily, colors, spacing } from "../theme";
-import { getOnboardingComplete } from "../utils/onboarding";
-import { getAuthSession } from "../features/auth/services/authSession.service";
+import { useAuthStore } from "../store/auth/auth.store";
 import { resolveInitialRoute } from "../utils/navigationGuard";
 import { DevGalleryBack } from "./navigation/DevGalleryBack";
 import { useReducedMotion } from "../hooks/useReducedMotion";
@@ -26,17 +25,13 @@ export function FinoraSplashScreen() {
       opacity.setValue(1);
       scale.setValue(1);
       progress.setValue(1);
-      void Promise.all([
-        getOnboardingComplete().catch(() => false),
-        getAuthSession().catch(() => ({
-          status: "unauthenticated" as const,
-          reason: "invalid" as const,
-        })),
-      ])
-        .then(([onboardingComplete, session]) => {
-          if (mounted) {
-            router.replace(resolveInitialRoute({ onboardingComplete, session }));
-          }
+      void useAuthStore
+        .getState()
+        .initialize()
+        .then((authStatus) => {
+          if (!mounted || authStatus === "ERROR") return;
+          const onboardingComplete = useAuthStore.getState().onboardingComplete;
+          router.replace(resolveInitialRoute({ onboardingComplete, authStatus }));
         })
         .catch(() => {
           if (mounted) router.replace("/onboarding/welcome");
@@ -66,17 +61,13 @@ export function FinoraSplashScreen() {
     entrance.start();
 
     void Promise.all([
-      getOnboardingComplete().catch(() => false),
-      getAuthSession().catch(() => ({
-        status: "unauthenticated" as const,
-        reason: "invalid" as const,
-      })),
+      useAuthStore.getState().initialize(),
       new Promise<void>((resolve) => setTimeout(resolve, 1850)),
     ])
-      .then(([onboardingComplete, session]) => {
-        if (mounted) {
-          router.replace(resolveInitialRoute({ onboardingComplete, session }));
-        }
+      .then(([authStatus]) => {
+        if (!mounted || authStatus === "ERROR") return;
+        const onboardingComplete = useAuthStore.getState().onboardingComplete;
+        router.replace(resolveInitialRoute({ onboardingComplete, authStatus }));
       })
       .catch(() => {
         if (mounted) router.replace("/onboarding/welcome");

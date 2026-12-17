@@ -28,13 +28,17 @@ import {
   getAuthSession,
   subscribeSessionChange,
 } from "../src/features/auth/services/authSession.service";
-import {
-  getOnboardingComplete,
-  subscribeOnboardingChange,
-} from "../src/utils/onboarding";
+import { subscribeOnboardingChange } from "../src/utils/onboarding";
 import { resolveGuardRedirect } from "../src/utils/navigationGuard";
 import { useLanguageStore } from "../src/i18n";
-import { fetchMyProfile } from "../src/services/userApi.service";
+import { useAuthStore } from "../src/store/auth/auth.store";
+import { useAccountsStore } from "../src/store/accounts/accounts.store";
+import { Action, Card } from "../src/components/ui";
+import {
+  FirstAccountErrorState,
+  FirstAccountSetupScreen,
+  FirstAccountSkeleton,
+} from "../src/features/accounts/screens/FirstAccountSetupScreen";
 import { AppLockScreen, registerFinoraGate } from "../src/features/security";
 import {
   isAppLockEnabled,
@@ -116,12 +120,35 @@ function RootNavigator() {
   const [hydrated, setHydrated] = useState(() =>
     useTransactions.persist?.hasHydrated?.() ?? true,
   );
-  const [authReady, setAuthReady] = useState(false);
-  const [onboardingComplete, setOnboardingComplete] = useState(false);
-  const [authenticated, setAuthenticated] = useState(false);
+  const authStatus = useAuthStore((s) => s.status);
+  const authError = useAuthStore((s) => s.error);
+  const onboardingComplete = useAuthStore((s) => s.onboardingComplete);
+  const authenticated = authStatus === "AUTHENTICATED";
+  const authReady =
+    authStatus !== "INITIALIZING" && authStatus !== "VALIDATING_SESSION";
   const [pendingNotificationRoute, setPendingNotificationRoute] = useState<
     string | null
   >(null);
+
+  const accounts = useAccountsStore((s) => s.accounts);
+  const accountsChecked = useAccountsStore((s) => s.accountsChecked);
+  const isLoadingAccounts = useAccountsStore((s) => s.isLoading);
+  const accountsError = useAccountsStore((s) => s.error);
+  const fetchAccounts = useAccountsStore((s) => s.fetchAccounts);
+
+  useEffect(() => {
+    if (!authenticated || galleryPreview) return;
+    if (!accountsChecked && !isLoadingAccounts && !accountsError) {
+      void fetchAccounts();
+    }
+  }, [
+    accountsChecked,
+    accountsError,
+    authenticated,
+    fetchAccounts,
+    galleryPreview,
+    isLoadingAccounts,
+  ]);
 
   useEffect(() => registerFinoraGate(setUnlocked), []);
 
@@ -133,31 +160,42 @@ function RootNavigator() {
   }, [hydrated]);
 
   useEffect(() => {
-    let active = true;
-    const syncAccessState = () => {
-      void Promise.all([
-        getOnboardingComplete().catch(() => false),
-        getAuthSession().catch(() => ({
-          status: "unauthenticated" as const,
-          reason: "invalid" as const,
-        })),
-      ]).then(([done, session]) => {
-        if (active) {
-          setOnboardingComplete(done);
-          const isAuth = session.status === "authenticated";
-          setAuthenticated(isAuth);
-          setAuthReady(true);
-          if (isAuth) {
-            void fetchMyProfile().catch(() => {});
+    void useAuthStore.getState().initialize();
+
+    const unsubSession = subscribeSessionChange(() => {
+      const currentStatus = useAuthStore.getState().status;
+      if (
+        currentStatus === "AUTHENTICATING" ||
+        currentStatus === "VALIDATING_SESSION" ||
+        currentStatus === "INITIALIZING"
+      ) {
+        return;
+      }
+      void getAuthSession()
+        .then((session) => {
+          const latestStatus = useAuthStore.getState().status;
+          if (
+            latestStatus === "AUTHENTICATING" ||
+            latestStatus === "VALIDATING_SESSION"
+          ) {
+            return;
           }
-        }
-      });
-    };
-    syncAccessState();
-    const unsubSession = subscribeSessionChange(syncAccessState);
-    const unsubOnboarding = subscribeOnboardingChange(syncAccessState);
+          if (session.status !== "authenticated") {
+            useAuthStore.getState().markUnauthenticated();
+          } else if (latestStatus === "UNAUTHENTICATED") {
+            void useAuthStore.getState().initialize(true);
+          }
+        })
+        .catch(() => {
+          useAuthStore.getState().markUnauthenticated();
+        });
+    });
+
+    const unsubOnboarding = subscribeOnboardingChange(() => {
+      void useAuthStore.getState().syncOnboarding();
+    });
+
     return () => {
-      active = false;
       unsubSession();
       unsubOnboarding();
     };
@@ -275,6 +313,8 @@ function RootNavigator() {
       !authReady ||
       !authenticated ||
       !onboardingComplete ||
+      !accountsChecked ||
+      accounts.length === 0 ||
       (appLockOn && !unlocked) ||
       !pendingNotificationRoute
     ) {
@@ -282,9 +322,14 @@ function RootNavigator() {
     }
 
     const routeToOpen = pendingNotificationRoute;
-    setPendingNotificationRoute(null);
-    router.push(routeToOpen as never);
+    const timer = setTimeout(() => {
+      setPendingNotificationRoute(null);
+      router.push(routeToOpen as never);
+    }, 0);
+    return () => clearTimeout(timer);
   }, [
+    accounts.length,
+    accountsChecked,
     appLockOn,
     authReady,
     authenticated,
@@ -296,19 +341,18 @@ function RootNavigator() {
   ]);
 
   useEffect(() => {
-    if (!hydrated || !lockChecked || !authReady) return;
+    if (!hydrated || !lockChecked) return;
     const redirect = resolveGuardRedirect({
       segments,
       onboardingComplete,
-      authenticated,
+      authStatus,
       galleryPreview,
     });
     if (redirect) {
       router.replace(redirect as never);
     }
   }, [
-    authReady,
-    authenticated,
+    authStatus,
     galleryPreview,
     hydrated,
     lockChecked,
@@ -316,11 +360,61 @@ function RootNavigator() {
     segments,
   ]);
 
-  if (!hydrated || !lockChecked || !authReady) {
-    return <FinoraLoader fullScreen label="Restoring session..." />;
+  if (!hydrated || !lockChecked || authStatus === "INITIALIZING" || authStatus === "VALIDATING_SESSION") {
+    const label =
+      authStatus === "VALIDATING_SESSION"
+        ? "Verifying session..."
+        : "Restoring session...";
+    return <FinoraLoader fullScreen label={label} />;
+  }
+  if (authStatus === "ERROR") {
+    return (
+      <View
+        style={{
+          flex: 1,
+          justifyContent: "center",
+          padding: spacing.xl,
+          backgroundColor: colors.background,
+        }}
+      >
+        <Card style={{ gap: spacing.md }}>
+          <Text style={{ color: colors.text, ...typography.heading2 }}>
+            Unable to verify session
+          </Text>
+          <Text style={{ color: colors.textMuted, ...typography.body }}>
+            {authError || "Please check your internet connection and try again."}
+          </Text>
+          <Action
+            title="Retry"
+            onPress={() => void useAuthStore.getState().initialize(true)}
+          />
+          <Action
+            title="Sign in again"
+            secondary
+            onPress={() => void useAuthStore.getState().signOutOnError()}
+          />
+        </Card>
+      </View>
+    );
   }
   if (appLockOn && !unlocked)
     return <AppLockScreen setup={!pinExists} />;
+  if (authenticated && !galleryPreview) {
+    if (!accountsChecked && accountsError) {
+      return (
+        <FirstAccountErrorState
+          error={accountsError}
+          onRetry={() => void fetchAccounts()}
+        />
+      );
+    }
+    if (!accountsChecked) {
+      return <FirstAccountSkeleton />;
+    }
+    if (accounts.length === 0) {
+      return <FirstAccountSetupScreen />;
+    }
+  }
   return (
     <Stack
       screenOptions={{

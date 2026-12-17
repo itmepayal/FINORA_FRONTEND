@@ -16,6 +16,7 @@ import type {
   UpdateAccountPayload,
 } from "../../services/accounts/accounts.types";
 import { useTransactionStore } from "../transaction/transaction.store";
+import { onTransactionMutated } from "../../services/transaction/transactionEvents";
 
 interface AccountsStoreState {
   accounts: BackendAccount[];
@@ -23,6 +24,7 @@ interface AccountsStoreState {
   summary: AccountsSummaryResponse | null;
   selectedAccount: BackendAccount | null;
   isLoading: boolean;
+  accountsChecked: boolean;
   isCreating: boolean;
   isUpdating: boolean;
   isDeleting: boolean;
@@ -47,6 +49,7 @@ export const useAccountsStore = create<AccountsStoreState>((set, get) => ({
   summary: null,
   selectedAccount: null,
   isLoading: false,
+  accountsChecked: false,
   isCreating: false,
   isUpdating: false,
   isDeleting: false,
@@ -60,7 +63,11 @@ export const useAccountsStore = create<AccountsStoreState>((set, get) => ({
     set({ isLoading: true, error: null });
     try {
       const data = await getAccountsApi(includeArchived);
-      set({ accounts: data.accounts, totalBalance: data.totalBalance });
+      set({
+        accounts: data.accounts,
+        totalBalance: data.totalBalance,
+        accountsChecked: true,
+      });
       return data.accounts;
     } catch (err) {
       const message = err instanceof Error ? err.message : "Could not load accounts.";
@@ -76,8 +83,10 @@ export const useAccountsStore = create<AccountsStoreState>((set, get) => ({
       const summary = await getAccountsSummaryApi(includeArchived);
       set({
         summary,
-        accounts: summary.accounts,
-        totalBalance: summary.totalBalance,
+        ...(Array.isArray(summary?.accounts) ? { accounts: summary.accounts } : {}),
+        ...(typeof summary?.totalBalance === "number"
+          ? { totalBalance: summary.totalBalance }
+          : {}),
       });
       return summary;
     } catch {
@@ -173,6 +182,7 @@ export const useAccountsStore = create<AccountsStoreState>((set, get) => ({
       summary: null,
       selectedAccount: null,
       isLoading: false,
+      accountsChecked: false,
       isCreating: false,
       isUpdating: false,
       isDeleting: false,
@@ -180,3 +190,10 @@ export const useAccountsStore = create<AccountsStoreState>((set, get) => ({
       error: null,
     }),
 }));
+
+onTransactionMutated(async () => {
+  const state = useAccountsStore.getState();
+  if (state.accountsChecked || state.accounts.length > 0) {
+    await state.fetchAccounts();
+  }
+});

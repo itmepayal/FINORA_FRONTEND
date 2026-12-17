@@ -1,14 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Pressable, RefreshControl, View } from "react-native";
-import { useFocusEffect, usePathname, useRouter } from "expo-router";
+import { Alert, Pressable, RefreshControl, ScrollView, View } from "react-native";
+import * as Crypto from "expo-crypto";
+import { useFocusEffect, useLocalSearchParams, usePathname, useRouter } from "expo-router";
 import {
   Bell,
   CalendarDays,
   CarFront,
-  CreditCard,
+  Home,
+  MoreVertical,
   Pencil,
   Plus,
+  Receipt,
+  Repeat,
   Trash2,
+  Wifi,
   Zap,
 } from "lucide-react-native";
 import { SairaText as Text } from "../../../components/SairaText";
@@ -32,7 +37,11 @@ import {
 import { useAccountsStore } from "../../../store/accounts/accounts.store";
 import { useBillsStore } from "../../../store/bills/bills.store";
 import { getAuthSession } from "../../auth/services/authSession.service";
-import type { BackendBill } from "../../../services/bills/bills.types";
+import {
+  type BackendBill,
+  type BillPriority,
+  type BillRecurrence,
+} from "../../../services/bills/bills.types";
 import { reconcileBillReminders } from "../notifications";
 import { colors, spacing } from "../../../theme";
 import { formatFinancialAmount } from "../../../utils/financial-display";
@@ -41,16 +50,32 @@ import {
   IconButton,
   Sheet,
   dateLabel,
-  isPositive,
   parseMoney,
   styles,
   todayIso,
 } from "../../../components/shared/FeatureScreenShared";
 import { BillDetailsSheet } from "../components/BillDetailsSheet";
+import { CancelSubscriptionSheet } from "../components/CancelSubscriptionSheet";
+import { SnoozeBillSheet } from "../components/SnoozeBillSheet";
+import {
+  BILL_PRIORITY_OPTIONS,
+  SUGGESTED_BILL_TAGS,
+  annualEquivalentAmount,
+  buildCreateBillPayload,
+  buildUpdateBillPayload,
+  filterAndSortBackendBills,
+  getActiveSubscriptions,
+  monthlyEquivalentAmount,
+  normalizeTagInput,
+  validateBillEditorInput,
+  type BillsTabFilter,
+  type CustomRecurrenceUnit,
+} from "../utils/billHelpers";
 
 export function BillsScreen() {
   const router = useRouter();
   const pathname = usePathname();
+  const searchParams = useLocalSearchParams<{ billId?: string; tab?: string }>();
   const hideBalance = useTransactions((state) => state.preferences.hideBalance);
   const money = (amount: number) =>
     formatFinancialAmount(amount, hideBalance, formatCurrency);
@@ -72,6 +97,7 @@ export function BillsScreen() {
   const upcomingBills = useBillsStore((state) => state.upcomingBills);
   const overdueBills = useBillsStore((state) => state.overdueBills);
   const paidHistory = useBillsStore((state) => state.paidHistory);
+  const deletedBills = useBillsStore((state) => state.deletedBills);
   const billsSummary = useBillsStore((state) => state.summary);
   const historyPagination = useBillsStore((state) => state.historyPagination);
   const selectedBill = useBillsStore((state) => state.selectedBill);
@@ -80,6 +106,7 @@ export function BillsScreen() {
   const isLoadingMoreHistory = useBillsStore(
     (state) => state.isLoadingMoreHistory,
   );
+  const isLoadingDeleted = useBillsStore((state) => state.isLoadingDeleted);
   const isLoadingDetails = useBillsStore((state) => state.isLoadingDetails);
   const isCreating = useBillsStore((state) => state.isCreating);
   const isUpdating = useBillsStore((state) => state.isUpdating);
@@ -90,36 +117,123 @@ export function BillsScreen() {
 
   const fetchAllBillsData = useBillsStore((state) => state.fetchAllBillsData);
   const fetchMoreHistory = useBillsStore((state) => state.fetchMoreHistory);
+  const fetchDeletedBills = useBillsStore((state) => state.fetchDeletedBills);
   const fetchBillById = useBillsStore((state) => state.fetchBillById);
   const clearSelectedBill = useBillsStore((state) => state.clearSelectedBill);
   const createBackendBill = useBillsStore((state) => state.createBill);
   const updateBackendBill = useBillsStore((state) => state.updateBill);
   const deleteBackendBill = useBillsStore((state) => state.deleteBill);
+  const restoreBackendBill = useBillsStore((state) => state.restoreBill);
   const payBackendBill = useBillsStore((state) => state.payBill);
+  const pauseBackendSubscription = useBillsStore((state) => state.pauseSubscription);
+  const resumeBackendSubscription = useBillsStore((state) => state.resumeSubscription);
+  const cancelBackendSubscription = useBillsStore((state) => state.cancelSubscription);
+  const undoBackendPayment = useBillsStore((state) => state.undoPayment);
+  const snoozeBackendBill = useBillsStore((state) => state.snoozeBill);
 
   const { showMessage, showConfirm } = useFeedback();
 
+  const BILL_ICON_OPTIONS = [
+    { key: "other", label: "Bill" },
+    { key: "subscription", label: "Subscription" },
+    { key: "electricity", label: "Electricity" },
+    { key: "rent", label: "Rent" },
+    { key: "internet", label: "Internet" },
+    { key: "loan", label: "Loan" },
+  ] as const;
+
+  const SUBSCRIPTION_KEYWORDS = [
+    "netflix",
+    "spotify",
+    "prime",
+    "hotstar",
+    "youtube",
+    "apple",
+    "icloud",
+    "disney",
+    "gym",
+    "chatgpt",
+    "canva",
+  ];
+
+  const renderBillIcon = (bill: {
+    name: string;
+    isSubscription?: boolean;
+    icon?: string | null;
+    category?: string | null;
+  }) => {
+    const key = (bill.icon || bill.category || "").toLowerCase();
+    const lowerName = bill.name.toLowerCase();
+    if (key === "subscription" || bill.isSubscription) {
+      return <Repeat size={19} color={colors.primary} />;
+    }
+    if (key === "electricity" || lowerName.includes("electric") || lowerName.includes("power")) {
+      return <Zap size={19} color={colors.warning} />;
+    }
+    if (key === "rent" || lowerName.includes("rent") || lowerName.includes("house")) {
+      return <Home size={19} color={colors.primary} />;
+    }
+    if (key === "internet" || lowerName.includes("wifi") || lowerName.includes("fiber") || lowerName.includes("broadband")) {
+      return <Wifi size={19} color={colors.info} />;
+    }
+    if (key === "loan" || lowerName.includes("loan") || lowerName.includes("emi")) {
+      return <CarFront size={19} color={colors.warning} />;
+    }
+    return <Receipt size={19} color={colors.textSecondary} />;
+  };
+
   const [sessionChecked, setSessionChecked] = useState(false);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
-  const [filter, setFilter] = useState<"Upcoming" | "Paid" | "Subscriptions">(
-    "Upcoming",
-  );
+  const [filter, setFilter] = useState<BillsTabFilter>(() => {
+    const tabParam = typeof searchParams.tab === "string" ? searchParams.tab : "";
+    if (
+      tabParam === "Upcoming" ||
+      tabParam === "Paid" ||
+      tabParam === "Subscriptions" ||
+      tabParam === "Paused" ||
+      tabParam === "Cancelled" ||
+      tabParam === "Trash"
+    ) {
+      return tabParam;
+    }
+    return "Upcoming";
+  });
   const [editorOpen, setEditorOpen] = useState(false);
   const [detailsBillId, setDetailsBillId] = useState<string | null>(null);
+  const [cancelSheetOpen, setCancelSheetOpen] = useState(false);
+  const [snoozeSheetOpen, setSnoozeSheetOpen] = useState(false);
   const [editing, setEditing] = useState<Bill | null>(null);
   const [editingBackend, setEditingBackend] = useState<BackendBill | null>(null);
   const [name, setName] = useState("");
   const [amount, setAmount] = useState("");
   const [dueDate, setDueDate] = useState("");
-  const [recurrence, setRecurrence] = useState<Bill["recurrence"]>("monthly");
+  const [recurrence, setRecurrence] = useState<BillRecurrence>("monthly");
+  const [customUnit, setCustomUnit] = useState<CustomRecurrenceUnit>("days");
+  const [intervalDays, setIntervalDays] = useState("30");
+  const [intervalMonths, setIntervalMonths] = useState("1");
+  const [endOfMonth, setEndOfMonth] = useState(false);
+  const [maxOccurrences, setMaxOccurrences] = useState("");
+  const [endDate, setEndDate] = useState("");
+  const [trialEnabled, setTrialEnabled] = useState(false);
+  const [trialEndsAt, setTrialEndsAt] = useState("");
   const [subscription, setSubscription] = useState(false);
-  const [reminderDays, setReminderDays] = useState("2");
+  const [reminderDays, setReminderDays] = useState("3");
+  const [billIcon, setBillIcon] = useState<string>("other");
+  const [subscriptionSuggested, setSubscriptionSuggested] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [sortBy, setSortBy] = useState<"dueDate" | "amount">("dueDate");
+  const [vendor, setVendor] = useState("");
+  const [priority, setPriority] = useState<BillPriority>("medium");
+  const [tags, setTags] = useState<string[]>([]);
+  const [tagDraft, setTagDraft] = useState("");
+  const [notes, setNotes] = useState("");
   const [accountId, setAccountId] = useState("");
   const [payAccountId, setPayAccountId] = useState("");
 
   const savingRef = useRef(false);
   const payingRef = useRef(false);
   const deletingRef = useRef(false);
+  const payIdempotencyKeyRef = useRef<string>(Crypto.randomUUID());
 
   const accounts: FinanceAccount[] = isAuthenticated
     ? backendAccounts.map((a) => ({
@@ -150,6 +264,33 @@ export function BillsScreen() {
     },
     [fetchAccounts, fetchAllBillsData],
   );
+
+  useEffect(() => {
+    const tabParam = typeof searchParams.tab === "string" ? searchParams.tab : "";
+    const billIdParam =
+      typeof searchParams.billId === "string" ? searchParams.billId : "";
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (!active) return;
+      if (
+        tabParam === "Upcoming" ||
+        tabParam === "Paid" ||
+        tabParam === "Subscriptions" ||
+        tabParam === "Paused" ||
+        tabParam === "Cancelled" ||
+        tabParam === "Trash"
+      ) {
+        setFilter(tabParam);
+      }
+      if (billIdParam && isAuthenticated) {
+        setDetailsBillId(billIdParam);
+        void fetchBillById(billIdParam);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [fetchBillById, isAuthenticated, searchParams.billId, searchParams.tab]);
 
   useFocusEffect(
     useCallback(() => {
@@ -203,22 +344,85 @@ export function BillsScreen() {
         : bill.subscription,
   );
 
-  const visibleBackendBills: BackendBill[] =
-    filter === "Upcoming"
-      ? [
-          ...overdueBills,
-          ...upcomingBills.filter((u) => !overdueBills.some((o) => o._id === u._id)),
-        ]
-      : filter === "Paid"
-        ? paidHistory
-        : backendBills.filter((b) => b.isSubscription);
+  const visibleBackendBills: BackendBill[] = filterAndSortBackendBills({
+    filter,
+    backendBills,
+    upcomingBills,
+    overdueBills,
+    paidHistory,
+    deletedBills,
+    searchQuery,
+    sortBy,
+  });
 
-  const summaryAmount = isAuthenticated
-    ? (billsSummary?.totalUpcomingAmount ?? 0)
-    : localDueTotal;
+  const istNowMonthKey = new Date(now.getTime() + 330 * 60 * 1000)
+    .toISOString()
+    .slice(0, 7);
+  const paidThisMonthBills = paidHistory.filter((b) =>
+    (b.paidAt ?? b.dueDate).slice(0, 7) === istNowMonthKey,
+  );
+  const paidThisMonthTotal = paidThisMonthBills.reduce((s, b) => s + b.amount, 0);
+  const activeSubs = getActiveSubscriptions(backendBills);
+  const monthlySubCost = activeSubs.reduce(
+    (s, b) => s + monthlyEquivalentAmount(b),
+    0,
+  );
+  const annualSubCost = activeSubs.reduce(
+    (s, b) => s + annualEquivalentAmount(b),
+    0,
+  );
+  const pausedSubs = backendBills.filter(
+    (b) => b.status !== "paid" && b.subscriptionStatus === "paused",
+  );
+  const cancelledSubs = backendBills.filter(
+    (b) => b.status !== "paid" && b.subscriptionStatus === "cancelled",
+  );
+
+  const summaryLabel = !isAuthenticated
+    ? "Due in the next 7 days"
+    : filter === "Paid"
+      ? "Paid this month"
+      : filter === "Trash"
+        ? "Deleted bills"
+        : filter === "Subscriptions"
+          ? "Monthly subscription cost"
+          : filter === "Paused"
+            ? "Paused subscriptions"
+            : filter === "Cancelled"
+              ? "Cancelled subscriptions"
+              : "Upcoming bills total";
+
+  const summaryAmount = !isAuthenticated
+    ? localDueTotal
+    : filter === "Paid"
+      ? paidThisMonthTotal
+      : filter === "Trash"
+        ? deletedBills.reduce((s, b) => s + b.amount, 0)
+        : filter === "Subscriptions"
+          ? monthlySubCost
+          : filter === "Paused"
+            ? pausedSubs.reduce((s, b) => s + monthlyEquivalentAmount(b), 0)
+            : filter === "Cancelled"
+              ? cancelledSubs.reduce((s, b) => s + monthlyEquivalentAmount(b), 0)
+              : (billsSummary?.totalUpcomingAmount ?? 0);
+
   const summaryCount = isAuthenticated
     ? (billsSummary?.upcomingCount ?? 0)
     : localDueThisWeek.length;
+
+  const summarySubText = !isAuthenticated
+    ? `${summaryCount} ${summaryCount === 1 ? "bill" : "bills"} · ${money(localDueMonthTotal)} due this month`
+    : filter === "Paid"
+      ? `${paidThisMonthBills.length} ${paidThisMonthBills.length === 1 ? "bill" : "bills"} paid this month`
+      : filter === "Trash"
+        ? `${deletedBills.length} deleted ${deletedBills.length === 1 ? "bill" : "bills"} available to restore`
+        : filter === "Subscriptions"
+          ? `${activeSubs.length} active ${activeSubs.length === 1 ? "subscription" : "subscriptions"} · ~${money(annualSubCost)}/yr`
+          : filter === "Paused"
+            ? `${pausedSubs.length} paused ${pausedSubs.length === 1 ? "subscription" : "subscriptions"}`
+            : filter === "Cancelled"
+              ? `${cancelledSubs.length} cancelled ${cancelledSubs.length === 1 ? "subscription" : "subscriptions"}`
+              : `${summaryCount} upcoming · ${billsSummary?.overdueCount ?? 0} overdue`;
 
   const openEditor = (bill?: Bill, backendBill?: BackendBill) => {
     setEditingBackend(backendBill ?? null);
@@ -237,10 +441,36 @@ export function BillsScreen() {
         : bill?.dueDate ?? todayIso(),
     );
     setRecurrence(backendBill?.recurrence ?? bill?.recurrence ?? "monthly");
+    const hasIntervalMonths =
+      typeof backendBill?.intervalMonths === "number" &&
+      backendBill.intervalMonths > 0;
+    setCustomUnit(hasIntervalMonths ? "months" : "days");
+    setIntervalDays(String(backendBill?.intervalDays ?? 30));
+    setIntervalMonths(String(backendBill?.intervalMonths ?? 1));
+    setEndOfMonth(Boolean(backendBill?.endOfMonth));
+    setMaxOccurrences(
+      backendBill?.maxOccurrences ? String(backendBill.maxOccurrences) : "",
+    );
+    setEndDate(backendBill?.endDate ? backendBill.endDate.slice(0, 10) : "");
+    setTrialEnabled(Boolean(backendBill?.trialEndsAt));
+    setTrialEndsAt(
+      backendBill?.trialEndsAt ? backendBill.trialEndsAt.slice(0, 10) : "",
+    );
     setSubscription(backendBill?.isSubscription ?? bill?.subscription ?? false);
     setReminderDays(
       String(backendBill?.reminderDays ?? bill?.reminderDays ?? 3),
     );
+    setBillIcon(
+      backendBill?.icon ??
+        backendBill?.category ??
+        (backendBill?.isSubscription ? "subscription" : "other"),
+    );
+    setSubscriptionSuggested(false);
+    setVendor(backendBill?.vendor ?? "");
+    setPriority(backendBill?.priority ?? "medium");
+    setTags(backendBill?.tags ?? []);
+    setTagDraft("");
+    setNotes(backendBill?.notes ?? "");
     setAccountId(
       backendBill?.accountId ??
         accounts.find((a) => a.name === bill?.account)?.id ??
@@ -251,25 +481,49 @@ export function BillsScreen() {
     setEditorOpen(true);
   };
 
+  const addTag = (raw: string) => {
+    const clean = normalizeTagInput(raw);
+    if (!clean) return;
+    setTags((curr) => {
+      if (curr.includes(clean) || curr.length >= 10) return curr;
+      return [...curr, clean];
+    });
+    setTagDraft("");
+  };
+
+  const removeTag = (tagToRemove: string) => {
+    setTags((curr) => curr.filter((t) => t !== tagToRemove));
+  };
+
   const saveBill = async () => {
     if (savingRef.current || isCreating || isUpdating) return;
     const reminder = Number(reminderDays);
-    const due = new Date(`${dueDate}T00:00:00`);
-    const localDueDate = `${due.getFullYear()}-${String(due.getMonth() + 1).padStart(2, "0")}-${String(due.getDate()).padStart(2, "0")}`;
-    if (
-      !name.trim() ||
-      !isPositive(amount) ||
-      !/^\d{4}-\d{2}-\d{2}$/.test(dueDate) ||
-      Number.isNaN(due.getTime()) ||
-      localDueDate !== dueDate ||
-      !Number.isInteger(reminder) ||
-      reminder < 0 ||
-      reminder > 30
-    ) {
+    const isPaidEditing = editingBackend?.status === "paid";
+    const parsedIntervalDays = Number(intervalDays);
+    const parsedIntervalMonths = Number(intervalMonths);
+    const parsedAmount = parseMoney(amount);
+
+    const validationError = validateBillEditorInput({
+      isPaidEditing,
+      name,
+      amount,
+      parsedAmount,
+      dueDate,
+      recurrence,
+      customUnit,
+      intervalDays,
+      intervalMonths,
+      maxOccurrences,
+      endDate,
+      trialEnabled,
+      trialEndsAt,
+      reminderDays,
+      tags,
+    });
+    if (validationError) {
       showMessage({
         title: "Check bill details",
-        message:
-          "Add a title, amount, valid YYYY-MM-DD due date, and reminder from 0 to 30 days.",
+        message: validationError,
         variant: "warning",
       });
       return;
@@ -279,26 +533,64 @@ export function BillsScreen() {
       savingRef.current = true;
       try {
         if (editingBackend) {
-          await updateBackendBill(editingBackend._id, {
-            name: name.trim(),
-            amount: parseMoney(amount),
-            dueDate: `${dueDate}T00:00:00.000Z`,
-            recurrence,
-            isSubscription: subscription,
-            reminderDays: reminder,
-            accountId: accountId || null,
-          });
+          if (editingBackend.status === "paid") {
+            await updateBackendBill(editingBackend._id, {
+              name: name.trim(),
+              reminderDays: reminder,
+              notes: notes.trim() || null,
+            });
+          } else {
+            await updateBackendBill(
+              editingBackend._id,
+              buildUpdateBillPayload({
+                name,
+                amount: parsedAmount,
+                dueDate,
+                recurrence,
+                customUnit,
+                parsedIntervalDays,
+                parsedIntervalMonths,
+                endOfMonth,
+                maxOccurrences,
+                endDate,
+                trialEnabled,
+                trialEndsAt,
+                subscription,
+                reminderDays: reminder,
+                billIcon,
+                vendor,
+                priority,
+                tags,
+                notes,
+                accountId,
+              }),
+            );
+          }
         } else {
-          await createBackendBill({
-            name: name.trim(),
-            amount: parseMoney(amount),
-            currency: "INR",
-            dueDate: `${dueDate}T00:00:00.000Z`,
-            recurrence,
-            isSubscription: subscription,
-            reminderDays: reminder,
-            accountId: accountId || null,
-          });
+          await createBackendBill(
+            buildCreateBillPayload({
+              name,
+              amount: parsedAmount,
+              dueDate,
+              recurrence,
+              customUnit,
+              parsedIntervalDays,
+              parsedIntervalMonths,
+              endOfMonth,
+              maxOccurrences,
+              endDate,
+              trialEnabled,
+              trialEndsAt,
+              subscription,
+              reminderDays: reminder,
+              billIcon,
+              vendor,
+              priority,
+              tags,
+              notes,
+              accountId,
+            }),
+          );
         }
         setEditorOpen(false);
         showMessage({
@@ -318,13 +610,17 @@ export function BillsScreen() {
       return;
     }
 
-    const billValues = {
+      const localRecurrence: Bill["recurrence"] =
+        recurrence === "weekly" || recurrence === "yearly" || recurrence === "once"
+          ? recurrence
+          : "monthly";
+      const billValues = {
       name: name.trim(),
       amount: parseMoney(amount),
       dueDate,
       status: editing?.status ?? ("upcoming" as const),
       subscription,
-      recurrence,
+      recurrence: localRecurrence,
       reminderDays: reminder,
       account: accounts.find((a) => a.id === accountId)?.name,
     };
@@ -385,12 +681,15 @@ export function BillsScreen() {
       return;
     }
 
-    const idempotencyKey = `bill-pay-${b._id}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const idempotencyKey = payIdempotencyKeyRef.current;
+    const isEarlyPay = b.daysUntilDue > 3;
 
     showConfirm({
-      title: "Record this bill as paid?",
-      message: `Pay ${money(b.amount)} for ${b.name}? Finora will record the expense and schedule the next recurrence if applicable.`,
-      confirmText: "Mark as paid",
+      title: isEarlyPay ? "Early payment?" : "Record this bill as paid?",
+      message: isEarlyPay
+        ? `Ye bill ${dateLabel(b.dueDate)} ko due hai. Abhi pay karna hai (${money(b.amount)})?`
+        : `Pay ${money(b.amount)} for ${b.name}? Finora will record the expense and schedule the next recurrence if applicable.`,
+      confirmText: isEarlyPay ? "Haan, abhi pay karo" : "Mark as paid",
       variant: "warning",
       onConfirm: () => {
         if (payingRef.current) return;
@@ -400,6 +699,7 @@ export function BillsScreen() {
           idempotencyKey,
         })
           .then((res) => {
+            payIdempotencyKeyRef.current = Crypto.randomUUID();
             if (detailsBillId === b._id) setDetailsBillId(null);
             showMessage({
               title: "Bill marked paid",
@@ -423,8 +723,60 @@ export function BillsScreen() {
     });
   };
 
+  const confirmUndoPayment = (b: BackendBill) => {
+    const account = accounts.find((a) => a.id === b.accountId);
+    showConfirm({
+      title: "Undo payment?",
+      message: `Reverse ${money(b.amount)} payment for ${b.name}${account ? ` and restore to ${account.name}` : ""}? Untouched future cycle will also be removed.`,
+      confirmText: "Undo payment",
+      destructive: true,
+      variant: "warning",
+      onConfirm: () => {
+        void undoBackendPayment(b._id)
+          .then(() => {
+            if (detailsBillId === b._id) {
+              setDetailsBillId(null);
+              clearSelectedBill();
+            }
+            showMessage({
+              title: "Payment undone",
+              message: "Account balance restored and bill moved back to upcoming.",
+              variant: "success",
+            });
+          })
+          .catch((err) =>
+            showMessage({
+              title: "Couldn’t undo payment",
+              message: err instanceof Error ? err.message : "Please try again.",
+              variant: "error",
+            }),
+          );
+      },
+    });
+  };
+
+  const openPaidOverflow = (b: BackendBill) => {
+    Alert.alert(b.name, `Cycle: ${dateLabel(b.cycleDueDate ?? b.dueDate)}`, [
+      { text: "Cancel", style: "cancel" },
+      { text: "View details", onPress: () => openDetails(b) },
+      {
+        text: "Undo payment",
+        style: "destructive",
+        onPress: () => confirmUndoPayment(b),
+      },
+    ]);
+  };
+
   const confirmDeleteBackend = (b: BackendBill) => {
     if (deletingRef.current || isDeleting) return;
+    if (b.status === "paid") {
+      showMessage({
+        title: "Cannot delete paid bill",
+        message: "Paid bill delete nahi ho sakta. Undo payment use karo.",
+        variant: "warning",
+      });
+      return;
+    }
     showConfirm({
       title: "Delete bill?",
       message:
@@ -457,6 +809,7 @@ export function BillsScreen() {
   };
 
   const openDetails = (b: BackendBill) => {
+    payIdempotencyKeyRef.current = Crypto.randomUUID();
     setDetailsBillId(b._id);
     setPayAccountId(
       b.accountId ??
@@ -482,7 +835,7 @@ export function BillsScreen() {
         title={
           pathname === "/screens/recurring-payments"
             ? "Recurring payments"
-            : "Bills & subscriptions"
+            : "Bills & subs"
         }
         right={
           <View style={{ flexDirection: "row", gap: spacing.xs }}>
@@ -502,32 +855,75 @@ export function BillsScreen() {
         }
       />
 
-      <View style={styles.chipRow}>
-        {(["Upcoming", "Paid", "Subscriptions"] as const).map((item) => (
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={{ gap: spacing.xs, paddingRight: spacing.md }}
+      >
+        {(
+          [
+            "Upcoming",
+            "Paid",
+            "Subscriptions",
+            "Paused",
+            "Cancelled",
+            "Trash",
+          ] as const
+        ).map((item) => (
           <Chip
             key={item}
-            text={item}
+            text={
+              item === "Trash" && deletedBills.length > 0
+                ? `Trash (${deletedBills.length})`
+                : item
+            }
             active={filter === item}
-            onPress={() => setFilter(item)}
+            onPress={() => {
+              setFilter(item);
+              if (item === "Trash" && isAuthenticated) {
+                void fetchDeletedBills();
+              }
+            }}
           />
         ))}
-      </View>
+      </ScrollView>
 
       <View style={styles.summaryCard}>
-        <Text style={styles.summaryLabel}>
-          {isAuthenticated ? "Upcoming bills total" : "Due in the next 7 days"}
-        </Text>
+        <Text style={styles.summaryLabel}>{summaryLabel}</Text>
         <Text style={styles.summaryAmount}>
           {sessionChecked ? money(summaryAmount) : "—"}
         </Text>
-        <Text style={styles.summarySub}>
-          {isAuthenticated
-            ? `${summaryCount} upcoming · ${billsSummary?.overdueCount ?? 0} overdue`
-            : `${summaryCount} bills · ${money(localDueMonthTotal)} due this month`}
-        </Text>
+        <Text style={styles.summarySub}>{summarySubText}</Text>
       </View>
 
-      {!sessionChecked || (isAuthenticated && isLoading && backendBills.length === 0) ? (
+      {isAuthenticated ? (
+        <View style={{ gap: spacing.xs }}>
+          <FormInput
+            label="Search bills & subscriptions"
+            value={searchQuery}
+            onChangeText={setSearchQuery}
+            placeholder="Search by name or payee..."
+          />
+          {filter !== "Paid" && filter !== "Trash" ? (
+            <View style={{ flexDirection: "row", gap: spacing.xs }}>
+              <Chip
+                text="Sort: Due date"
+                active={sortBy === "dueDate"}
+                onPress={() => setSortBy("dueDate")}
+              />
+              <Chip
+                text="Sort: Amount"
+                active={sortBy === "amount"}
+                onPress={() => setSortBy("amount")}
+              />
+            </View>
+          ) : null}
+        </View>
+      ) : null}
+
+      {!sessionChecked ||
+      (isAuthenticated && isLoading && backendBills.length === 0) ||
+      (isAuthenticated && filter === "Trash" && isLoadingDeleted && deletedBills.length === 0) ? (
         <>
           <SkeletonCard rows={2} />
           <SkeletonCard rows={2} />
@@ -548,18 +944,32 @@ export function BillsScreen() {
         visibleBackendBills.length === 0 ? (
           <EmptyState
             title={
-              filter === "Paid" ? "No recorded payments" : "Nothing due here"
+              filter === "Paid"
+                ? "No recorded payments"
+                : filter === "Trash"
+                  ? "Trash is empty"
+                  : "Nothing due here"
             }
             detail={
               filter === "Paid"
                 ? "Bills you mark as paid will appear in this history."
-                : "Add a bill or subscription to plan ahead."
+                : filter === "Trash"
+                  ? "Deleted bills appear here so you can restore them anytime."
+                  : "Add a bill or subscription to plan ahead."
             }
             action={
-              <Action
-                title="Add bill reminder"
-                onPress={() => openEditor()}
-              />
+              filter === "Trash" ? (
+                <Action
+                  title="Refresh trash"
+                  secondary
+                  onPress={() => void fetchDeletedBills()}
+                />
+              ) : (
+                <Action
+                  title="Add bill reminder"
+                  onPress={() => openEditor()}
+                />
+              )
             }
           />
         ) : (
@@ -585,18 +995,15 @@ export function BillsScreen() {
                           },
                         ]}
                       >
-                        {bill.isSubscription ? (
-                          <CreditCard size={19} color={colors.primary} />
-                        ) : bill.name.toLowerCase().includes("loan") ? (
-                          <CarFront size={19} color={colors.warning} />
-                        ) : (
-                          <Zap size={19} color={colors.warning} />
-                        )}
+                        {renderBillIcon(bill)}
                       </View>
                       <View style={{ flex: 1 }}>
                         <Text style={styles.cardTitle}>{bill.name}</Text>
                         <Text style={styles.muted}>
-                          {bill.isSubscription ? "Subscription" : "Bill"} ·{" "}
+                          {bill.isSubscription
+                            ? `Subscription${bill.subscriptionStatus && bill.subscriptionStatus !== "active" ? ` · ${bill.subscriptionStatus}` : ""}`
+                            : "Bill"}{" "}
+                          ·{" "}
                           {bill.recurrence === "once"
                             ? "One time"
                             : `Repeats ${bill.recurrence}`}
@@ -609,47 +1016,104 @@ export function BillsScreen() {
                     <Text
                       style={[
                         styles.caption,
-                        bill.isOverdue && { color: colors.expense },
+                        bill.isOverdue && !bill.deletedAt && { color: colors.expense },
                       ]}
                     >
-                      {bill.status === "paid"
-                        ? `Recorded paid · ${dateLabel(bill.paidAt ?? bill.dueDate)}`
-                        : `${bill.isOverdue ? "Overdue" : bill.isSubscription ? "Renews" : "Due"} ${dateLabel(bill.dueDate)}`}
+                      {bill.deletedAt
+                        ? `Deleted ${dateLabel(bill.deletedAt)}${bill.vendor ? ` · ${bill.vendor}` : ""}`
+                        : bill.status === "paid"
+                          ? `Cycle: ${dateLabel(bill.cycleDueDate ?? bill.dueDate)} · Paid on ${dateLabel(bill.paidAt ?? bill.dueDate)}`
+                          : `${bill.isOverdue ? "Overdue" : bill.isSubscription ? "Next due" : "Due"} ${dateLabel(bill.dueDate)}`}
                     </Text>
                     <Text style={styles.caption}>
+                      {bill.priority && bill.priority !== "medium"
+                        ? `${bill.priority.toUpperCase()} · `
+                        : ""}
                       {account?.name ?? "Account not selected"}
                     </Text>
                   </View>
-                  {bill.status === "upcoming" ? (
+                  {bill.tags && bill.tags.length > 0 ? (
+                    <View style={styles.chipRow}>
+                      {bill.tags.slice(0, 4).map((tag) => (
+                        <Chip
+                          key={tag}
+                          text={`#${tag}`}
+                          active={false}
+                          onPress={() => setSearchQuery(tag)}
+                        />
+                      ))}
+                    </View>
+                  ) : null}
+                  {bill.status === "upcoming" && !bill.deletedAt ? (
                     <Text style={styles.caption}>
                       Reminder set for {bill.reminderDays} day
                       {bill.reminderDays === 1 ? "" : "s"} before
                     </Text>
                   ) : null}
                   <View style={styles.actionRow}>
-                    {bill.status === "upcoming" ? (
+                    {bill.deletedAt ? (
                       <Action
-                        title="Mark as paid"
+                        title="Restore"
                         secondary
-                        disabled={isPaying}
-                        onPress={() => confirmPaidBackend(bill)}
+                        disabled={isUpdating}
+                        onPress={() =>
+                          showConfirm({
+                            title: "Restore bill?",
+                            message: `Restore ${bill.name} back to your active bills?`,
+                            confirmText: "Restore",
+                            onConfirm: () => {
+                              void restoreBackendBill(bill._id)
+                                .then(() =>
+                                  showMessage({
+                                    title: "Bill restored",
+                                    message: `${bill.name} has been restored.`,
+                                    variant: "success",
+                                  }),
+                                )
+                                .catch((err) =>
+                                  showMessage({
+                                    title: "Couldn’t restore bill",
+                                    message:
+                                      err instanceof Error
+                                        ? err.message
+                                        : "Please try again.",
+                                    variant: "error",
+                                  }),
+                                );
+                            },
+                          })
+                        }
                       />
-                    ) : null}
-                    {bill.status === "upcoming" ? (
+                    ) : bill.status === "upcoming" ? (
+                      <>
+                        <Action
+                          title="Mark as paid"
+                          secondary
+                          disabled={isPaying}
+                          onPress={() => confirmPaidBackend(bill)}
+                        />
+                        <IconButton
+                          label={`Edit ${bill.name}`}
+                          onPress={() => openEditor(undefined, bill)}
+                        >
+                          <Pencil size={16} color={colors.textSecondary} />
+                        </IconButton>
+                        <IconButton
+                          label={`Delete ${bill.name}`}
+                          destructive
+                          onPress={() => confirmDeleteBackend(bill)}
+                        >
+                          <Trash2 size={16} color={colors.expense} />
+                        </IconButton>
+                      </>
+                    ) : (
                       <IconButton
-                        label={`Edit ${bill.name}`}
-                        onPress={() => openEditor(undefined, bill)}
+                        label={`${bill.name} options`}
+                        onPress={() => openPaidOverflow(bill)}
                       >
-                        <Pencil size={16} color={colors.textSecondary} />
+                        <MoreVertical size={16} color={colors.textSecondary} />
                       </IconButton>
-                    ) : null}
-                    <IconButton
-                      label={`Delete ${bill.name}`}
-                      destructive
-                      onPress={() => confirmDeleteBackend(bill)}
-                    >
-                      <Trash2 size={16} color={colors.expense} />
-                    </IconButton>
+                    )}
                   </View>
                 </Card>
               );
@@ -698,13 +1162,7 @@ export function BillsScreen() {
                       },
                     ]}
                   >
-                    {bill.subscription ? (
-                      <CreditCard size={19} color={colors.primary} />
-                    ) : bill.name.toLowerCase().includes("loan") ? (
-                      <CarFront size={19} color={colors.warning} />
-                    ) : (
-                      <Zap size={19} color={colors.warning} />
-                    )}
+                    {renderBillIcon(bill)}
                   </View>
                   <View style={{ flex: 1 }}>
                     <Text style={styles.cardTitle}>{bill.name}</Text>
@@ -776,17 +1234,6 @@ export function BillsScreen() {
         })
       )}
 
-      <Card style={styles.reminderCard}>
-        <Bell size={16} color={colors.primary} />
-        <Text style={styles.reminderText}>
-          Reminder: due date se{" "}
-          {(isAuthenticated
-            ? upcomingBills[0]?.reminderDays
-            : localBills.find((b) => b.status === "upcoming")?.reminderDays) ?? 3}{" "}
-          din pehle
-        </Text>
-      </Card>
-
       <Action
         title="Add bill reminder"
         onPress={() => openEditor()}
@@ -805,39 +1252,193 @@ export function BillsScreen() {
         <FormInput
           label="Bill or subscription"
           value={name}
-          onChangeText={setName}
-          placeholder="Electricity"
+          onChangeText={(text) => {
+            setName(text);
+            const lower = text.toLowerCase();
+            if (
+              !editingBackend &&
+              !subscription &&
+              SUBSCRIPTION_KEYWORDS.some((kw) => lower.includes(kw))
+            ) {
+              setSubscriptionSuggested(true);
+            } else {
+              setSubscriptionSuggested(false);
+            }
+          }}
+          placeholder="Electricity / Netflix"
         />
+        {subscriptionSuggested && !subscription ? (
+          <Chip
+            text="Lagta hai ye subscription hai — enable karein?"
+            active={false}
+            onPress={() => {
+              setSubscription(true);
+              setBillIcon("subscription");
+              setSubscriptionSuggested(false);
+            }}
+          />
+        ) : null}
         <FormInput
           label="Amount (₹)"
           value={amount}
           onChangeText={setAmount}
           keyboardType="decimal-pad"
           secureTextEntry={hideBalance}
+          editable={editingBackend?.status !== "paid"}
           placeholder="1200"
         />
         <FormInput
           label="Due date (YYYY-MM-DD)"
           value={dueDate}
           onChangeText={setDueDate}
+          editable={editingBackend?.status !== "paid"}
           placeholder="2026-12-15"
         />
         <Text style={styles.fieldLabel}>Repeat</Text>
         <View style={styles.pickerList}>
-          {(["monthly", "weekly", "yearly", "once"] as const).map((item) => (
+          {(
+            [
+              "monthly",
+              "weekly",
+              "biweekly",
+              "quarterly",
+              "half_yearly",
+              "yearly",
+              "custom",
+              "once",
+            ] as const
+          ).map((item) => (
             <Chip
               key={item}
               text={item}
               active={recurrence === item}
-              onPress={() => setRecurrence(item)}
+              onPress={() => {
+                if (editingBackend?.status !== "paid") setRecurrence(item);
+              }}
             />
           ))}
         </View>
+        {recurrence === "custom" ? (
+          <>
+            <Text style={styles.fieldLabel}>Custom interval unit</Text>
+            <View style={styles.pickerList}>
+              {(["days", "months"] as const).map((unit) => (
+                <Chip
+                  key={unit}
+                  text={unit === "days" ? "Days" : "Months"}
+                  active={customUnit === unit}
+                  onPress={() => {
+                    if (editingBackend?.status !== "paid") setCustomUnit(unit);
+                  }}
+                />
+              ))}
+            </View>
+            {customUnit === "days" ? (
+              <FormInput
+                label="Repeat every (days, 1–3650)"
+                value={intervalDays}
+                onChangeText={setIntervalDays}
+                keyboardType="number-pad"
+                editable={editingBackend?.status !== "paid"}
+                placeholder="30"
+              />
+            ) : (
+              <FormInput
+                label="Repeat every (months, 1–120)"
+                value={intervalMonths}
+                onChangeText={setIntervalMonths}
+                keyboardType="number-pad"
+                editable={editingBackend?.status !== "paid"}
+                placeholder="2"
+              />
+            )}
+          </>
+        ) : null}
+        {recurrence !== "once" ? (
+          <>
+            <Chip
+              text={
+                endOfMonth
+                  ? "✓ End-of-month billing (last day of month)"
+                  : "End-of-month billing"
+              }
+              active={endOfMonth}
+              onPress={() => {
+                if (editingBackend?.status !== "paid") {
+                  setEndOfMonth((curr) => !curr);
+                }
+              }}
+            />
+            <FormInput
+              label="Max occurrences (optional, 1–1000)"
+              value={maxOccurrences}
+              onChangeText={setMaxOccurrences}
+              keyboardType="number-pad"
+              editable={editingBackend?.status !== "paid"}
+              placeholder="e.g. 12"
+            />
+            <FormInput
+              label="Recurrence end date (optional, YYYY-MM-DD)"
+              value={endDate}
+              onChangeText={setEndDate}
+              editable={editingBackend?.status !== "paid"}
+              placeholder="2027-12-31"
+            />
+          </>
+        ) : null}
         <Chip
-          text={subscription ? "✓ Subscription" : "Mark as subscription"}
+          text={subscription ? "✓ Ye subscription hai" : "Ye subscription hai"}
           active={subscription}
-          onPress={() => setSubscription((current) => !current)}
+          onPress={() => {
+            if (editingBackend?.status !== "paid") {
+              setSubscription((current) => {
+                const next = !current;
+                if (next) setBillIcon("subscription");
+                return next;
+              });
+            }
+          }}
         />
+        {subscription ? (
+          <>
+            <Chip
+              text={trialEnabled ? "✓ Free trial active" : "Has free trial?"}
+              active={trialEnabled}
+              onPress={() => {
+                if (editingBackend?.status !== "paid") {
+                  setTrialEnabled((curr) => !curr);
+                }
+              }}
+            />
+            {trialEnabled ? (
+              <>
+                <FormInput
+                  label="Trial end date (YYYY-MM-DD)"
+                  value={trialEndsAt}
+                  onChangeText={setTrialEndsAt}
+                  editable={editingBackend?.status !== "paid"}
+                  placeholder="2026-12-28"
+                />
+                <Text style={styles.caption}>
+                  You will receive a trial-ending reminder {reminderDays || "3"} days before this date.
+                </Text>
+              </>
+            ) : null}
+          </>
+        ) : null}
+        <Text style={styles.fieldLabel}>Category icon</Text>
+        <View style={styles.pickerList}>
+          {BILL_ICON_OPTIONS.map((opt) => (
+            <Chip
+              key={opt.key}
+              text={opt.label}
+              active={billIcon === opt.key}
+              onPress={() => {
+                if (editingBackend?.status !== "paid") setBillIcon(opt.key);
+              }}
+            />
+          ))}
+        </View>
         <FormInput
           label="Remind me (days before)"
           value={reminderDays}
@@ -845,12 +1446,83 @@ export function BillsScreen() {
           keyboardType="number-pad"
           placeholder="3"
         />
+        <FormInput
+          label="Payee / Vendor (optional)"
+          value={vendor}
+          onChangeText={setVendor}
+          placeholder="e.g. BESCOM, Netflix"
+        />
+        <Text style={styles.fieldLabel}>Priority</Text>
+        <View style={styles.pickerList}>
+          {BILL_PRIORITY_OPTIONS.map((opt) => (
+            <Chip
+              key={opt}
+              text={opt.toUpperCase()}
+              active={priority === opt}
+              onPress={() => {
+                if (editingBackend?.status !== "paid") setPriority(opt);
+              }}
+            />
+          ))}
+        </View>
+        <Text style={styles.fieldLabel}>Tags (max 10)</Text>
+        {tags.length > 0 ? (
+          <View style={styles.chipRow}>
+            {tags.map((t) => (
+              <Chip
+                key={t}
+                text={`#${t} ✕`}
+                active
+                onPress={() => {
+                  if (editingBackend?.status !== "paid") removeTag(t);
+                }}
+              />
+            ))}
+          </View>
+        ) : null}
+        <View style={styles.pickerList}>
+          {SUGGESTED_BILL_TAGS.filter((t) => !tags.includes(t)).map((t) => (
+            <Chip
+              key={t}
+              text={`+ ${t}`}
+              active={false}
+              onPress={() => {
+                if (editingBackend?.status !== "paid") addTag(t);
+              }}
+            />
+          ))}
+        </View>
+        <View style={{ flexDirection: "row", gap: spacing.xs, alignItems: "flex-end" }}>
+          <View style={{ flex: 1 }}>
+            <FormInput
+              label="Custom tag"
+              value={tagDraft}
+              onChangeText={setTagDraft}
+              editable={editingBackend?.status !== "paid"}
+              placeholder="e.g. family"
+            />
+          </View>
+          <Action
+            title="Add tag"
+            secondary
+            disabled={editingBackend?.status === "paid" || !tagDraft.trim() || tags.length >= 10}
+            onPress={() => addTag(tagDraft)}
+          />
+        </View>
+        <FormInput
+          label="Notes (optional)"
+          value={notes}
+          onChangeText={setNotes}
+          placeholder="Optional note"
+        />
         <Text style={styles.fieldLabel}>Payment account</Text>
         {accounts.length ? (
           <AccountPicker
             accounts={accounts}
             selectedId={accountId}
-            onSelect={setAccountId}
+            onSelect={(id) => {
+              if (editingBackend?.status !== "paid") setAccountId(id);
+            }}
           />
         ) : (
           <Text style={styles.caption}>
@@ -872,6 +1544,7 @@ export function BillsScreen() {
         payAccountId={payAccountId}
         loading={isLoadingDetails}
         paying={isPaying}
+        updatingLifecycle={isUpdating}
         error={detailsError}
         money={money}
         onSelectPayAccount={setPayAccountId}
@@ -881,12 +1554,84 @@ export function BillsScreen() {
         onPay={() => {
           if (selectedBill) confirmPaidBackend(selectedBill, payAccountId);
         }}
+        onPauseSubscription={() => {
+          if (!selectedBill) return;
+          showConfirm({
+            title: "Pause subscription?",
+            message: `Pause ${selectedBill.name}? Reminders will stop until you resume it.`,
+            confirmText: "Pause",
+            onConfirm: () => {
+              void pauseBackendSubscription(selectedBill._id).catch((err) =>
+                showMessage({
+                  title: "Couldn’t pause",
+                  message: err instanceof Error ? err.message : "Please try again.",
+                  variant: "error",
+                }),
+              );
+            },
+          });
+        }}
+        onResumeSubscription={() => {
+          if (!selectedBill) return;
+          showConfirm({
+            title: "Resume subscription?",
+            message: `Resume ${selectedBill.name} from today (IST)?`,
+            confirmText: "Resume",
+            onConfirm: () => {
+              void resumeBackendSubscription(selectedBill._id).catch((err) =>
+                showMessage({
+                  title: "Couldn’t resume",
+                  message: err instanceof Error ? err.message : "Please try again.",
+                  variant: "error",
+                }),
+              );
+            },
+          });
+        }}
+        onCancelSubscription={() => {
+          if (!selectedBill) return;
+          setCancelSheetOpen(true);
+        }}
         onEdit={() => {
           if (selectedBill) {
             setDetailsBillId(null);
             clearSelectedBill();
             openEditor(undefined, selectedBill);
           }
+        }}
+        onUndoPayment={() => {
+          if (selectedBill) confirmUndoPayment(selectedBill);
+        }}
+        onSnooze={() => {
+          if (!selectedBill) return;
+          setSnoozeSheetOpen(true);
+        }}
+        onRestore={() => {
+          if (!selectedBill) return;
+          showConfirm({
+            title: "Restore bill?",
+            message: `Restore ${selectedBill.name} back to your active bills?`,
+            confirmText: "Restore",
+            onConfirm: () => {
+              void restoreBackendBill(selectedBill._id)
+                .then(() => {
+                  setDetailsBillId(null);
+                  clearSelectedBill();
+                  showMessage({
+                    title: "Bill restored",
+                    message: `${selectedBill.name} has been restored.`,
+                    variant: "success",
+                  });
+                })
+                .catch((err) =>
+                  showMessage({
+                    title: "Couldn’t restore bill",
+                    message: err instanceof Error ? err.message : "Please try again.",
+                    variant: "error",
+                  }),
+                );
+            },
+          });
         }}
         onDelete={() => {
           if (selectedBill) confirmDeleteBackend(selectedBill);
@@ -895,6 +1640,41 @@ export function BillsScreen() {
           setDetailsBillId(null);
           clearSelectedBill();
         }}
+      />
+
+      <CancelSubscriptionSheet
+        visible={cancelSheetOpen}
+        billName={selectedBill?.name ?? "subscription"}
+        submitting={isUpdating}
+        onConfirmCancel={async (reason) => {
+          if (!selectedBill) return;
+          await cancelBackendSubscription(selectedBill._id, reason);
+          setCancelSheetOpen(false);
+          showMessage({
+            title: "Subscription cancelled",
+            message: `${selectedBill.name} has been cancelled.`,
+            variant: "success",
+          });
+        }}
+        onClose={() => setCancelSheetOpen(false)}
+      />
+
+      <SnoozeBillSheet
+        visible={snoozeSheetOpen}
+        billName={selectedBill?.name ?? "bill"}
+        currentSnoozedUntil={selectedBill?.snoozedUntil}
+        submitting={isUpdating}
+        onConfirmSnooze={async (snoozeDays) => {
+          if (!selectedBill) return;
+          await snoozeBackendBill(selectedBill._id, snoozeDays);
+          setSnoozeSheetOpen(false);
+          showMessage({
+            title: "Reminder snoozed",
+            message: `${selectedBill.name} reminder snoozed for ${snoozeDays} ${snoozeDays === 1 ? "day" : "days"}.`,
+            variant: "success",
+          });
+        }}
+        onClose={() => setSnoozeSheetOpen(false)}
       />
     </Screen>
   );

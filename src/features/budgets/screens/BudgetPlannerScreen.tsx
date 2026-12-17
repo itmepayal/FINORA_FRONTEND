@@ -23,7 +23,10 @@ import {
 import { useBudgetStore } from "../../../store/budgets/budget.store";
 import { useCategoriesStore } from "../../../store/categories/categories.store";
 import { getAuthSession } from "../../auth/services/authSession.service";
-import type { BackendBudget } from "../../../services/budgets/budgets.types";
+import type {
+  BackendBudget,
+  BudgetScopeType,
+} from "../../../services/budgets/budgets.types";
 import { formatFinancialAmount } from "../../../utils/financial-display";
 import { BudgetCategoryCard } from "../components/BudgetCategoryCard";
 import { BudgetDetailsSheet } from "../components/BudgetDetailsSheet";
@@ -35,6 +38,9 @@ import { BudgetSummaryCard } from "../components/BudgetSummaryCard";
 import { budgetPlannerStyles as styles } from "../styles/budgetPlannerStyles";
 import {
   BUDGET_PERIODS,
+  findOverlappingBudgetCategories,
+  formatBudgetCountLabel,
+  formatBudgetMetrics,
   getDisplayedBudgets,
   isValidBudgetDate,
   localDateValue,
@@ -103,7 +109,9 @@ export default function BudgetPlannerScreen() {
     null,
   );
   const [budgetName, setBudgetName] = useState("");
-  const [category, setCategory] = useState("Overall");
+  const [scopeType, setScopeType] = useState<BudgetScopeType | null>(null);
+  const [selectedCategoryIds, setSelectedCategoryIds] = useState<string[]>([]);
+  const [category, setCategory] = useState("");
   const [limit, setLimit] = useState("");
   const [alertThreshold, setAlertThreshold] = useState("80");
   const [customStart, setCustomStart] = useState(
@@ -150,20 +158,34 @@ export default function BudgetPlannerScreen() {
 
   const categoryOptions: BudgetCategoryOption[] = useMemo(() => {
     if (!isAuthenticated) return [];
-    const expenseCats = apiCategories
+    return apiCategories
       .filter((c) => c.kind === "expense" || c.kind === "all")
       .map((c) => ({ id: c._id, name: c.name }));
-    return [{ id: null, name: "Overall" }, ...expenseCats];
   }, [apiCategories, isAuthenticated]);
 
   const now = useMemo(() => new Date(), []);
   const start = period === "custom" ? customStart : undefined;
   const end = period === "custom" ? `${customEnd}T23:59:59` : undefined;
-  const localSpent = useMemo(
-    () => getBudgetSpend(transactions, "All categories", period, now, start, end),
-    [end, now, period, start, transactions],
-  );
   const displayedLocalBudgets = getDisplayedBudgets(localBudgets, period);
+  const localSpent = useMemo(() => {
+    const overall = displayedLocalBudgets.find(
+      (item) =>
+        item.budget.category.trim().toLowerCase() === "overall" ||
+        item.budget.category.trim().toLowerCase() === "all categories",
+    );
+    if (overall) {
+      return getBudgetSpend(transactions, "All categories", period, now, start, end);
+    }
+    const seen = new Set<string>();
+    let total = 0;
+    for (const item of displayedLocalBudgets) {
+      const key = item.budget.category.trim().toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      total += getBudgetSpend(transactions, item.budget.category, period, now, start, end);
+    }
+    return Math.round(total * 100) / 100;
+  }, [displayedLocalBudgets, end, now, period, start, transactions]);
   const localTotalLimit = displayedLocalBudgets.reduce(
     (sum, item) => sum + item.limit,
     0,
@@ -171,24 +193,32 @@ export default function BudgetPlannerScreen() {
   const localPercent =
     localTotalLimit > 0 ? Math.round((localSpent / localTotalLimit) * 100) : 0;
 
-  const summaryTotalLimit = isAuthenticated
-    ? (summary?.totalBudgetAmount ?? 0)
-    : localTotalLimit;
-  const summarySpent = isAuthenticated
-    ? (summary?.totalSpentAmount ?? 0)
-    : localSpent;
-  const summaryPercent = isAuthenticated
-    ? Math.round(summary?.overallUtilizationPercent ?? 0)
-    : localPercent;
+  const summaryMetrics = formatBudgetMetrics({
+    limitAmount: isAuthenticated ? (summary?.totalBudgetAmount ?? 0) : localTotalLimit,
+    spentAmount: isAuthenticated ? (summary?.totalSpentAmount ?? 0) : localSpent,
+    remainingAmount: isAuthenticated ? summary?.totalRemainingAmount : undefined,
+    utilizationPercent: isAuthenticated ? summary?.overallUtilizationPercent : localPercent,
+  });
+  const summaryTotalLimit = summaryMetrics.limit;
+  const summarySpent = summaryMetrics.spent;
+  const summaryPercent = summaryMetrics.percent;
 
   const openEditor = (budget?: Budget, createForPeriod = false) => {
     const editInPeriod = budget && !createForPeriod;
     setEditingBackend(null);
     setEditing(editInPeriod ? budget : null);
     setBudgetName("");
-    setCategory(
-      budget?.category ?? (isAuthenticated ? "Overall" : "Food"),
-    );
+    if (editInPeriod && budget) {
+      const isOverall =
+        budget.category.trim().toLowerCase() === "overall" ||
+        budget.category.trim().toLowerCase() === "all categories";
+      setScopeType(isOverall ? "all" : "categories");
+      setCategory(isOverall ? "" : budget.category);
+    } else {
+      setScopeType(null);
+      setCategory("");
+    }
+    setSelectedCategoryIds([]);
     setLimit(
       budget
         ? String(
@@ -213,7 +243,23 @@ export default function BudgetPlannerScreen() {
       endDate: b.endDate ?? undefined,
     });
     setBudgetName(b.name ?? "");
-    setCategory(b.category?.name ?? "Overall");
+    if (b.needsScopeSelection) {
+      setScopeType(null);
+      setSelectedCategoryIds([]);
+    } else if (b.scopeType === "all") {
+      setScopeType("all");
+      setSelectedCategoryIds([]);
+    } else {
+      const ids =
+        b.categoryIds && b.categoryIds.length > 0
+          ? b.categoryIds
+          : b.categoryId
+            ? [b.categoryId]
+            : [];
+      setScopeType(ids.length > 0 ? "categories" : null);
+      setSelectedCategoryIds(ids);
+    }
+    setCategory(b.category?.name ?? "");
     setLimit(String(b.limitAmount));
     setAlertThreshold(String(b.alertThresholdPercent ?? 80));
     if (b.startDate) setCustomStart(b.startDate.slice(0, 10));
@@ -271,54 +317,100 @@ export default function BudgetPlannerScreen() {
         return;
       }
 
-      const selectedCat = categoryOptions.find((c) => c.name === category);
-      savingRef.current = true;
-      try {
-        if (editingBackend) {
-          await updateBackendBudget(editingBackend._id, {
-            categoryId: selectedCat?.id ?? null,
-            name: budgetName.trim() || null,
-            limitAmount: numericLimit,
-            period,
-            alertThresholdPercent: numericThreshold,
-            startDate:
-              period === "custom" ? `${customStart}T00:00:00.000Z` : null,
-            endDate: period === "custom" ? `${customEnd}T23:59:59.999Z` : null,
-          });
-        } else {
-          await createBackendBudget({
-            categoryId: selectedCat?.id ?? null,
-            name: budgetName.trim() || null,
-            limitAmount: numericLimit,
-            currency: "INR",
-            period,
-            alertThresholdPercent: numericThreshold,
-            startDate:
-              period === "custom" ? `${customStart}T00:00:00.000Z` : null,
-            endDate: period === "custom" ? `${customEnd}T23:59:59.999Z` : null,
-          });
-        }
-        Keyboard.dismiss();
-        setEditorOpen(false);
+      if (
+        !scopeType ||
+        (scopeType === "categories" && selectedCategoryIds.length === 0)
+      ) {
         showMessage({
-          title: editingBackend ? "Budget updated" : "Budget created",
-          message: "Your budget has been synced with Finora.",
-          variant: "success",
+          title: "Choose a budget scope",
+          message: "Select “All expenses” or at least one category.",
+          variant: "warning",
         });
-      } catch (err) {
-        showMessage({
-          title: "Couldn’t save budget",
-          message: err instanceof Error ? err.message : "Please try again.",
-          variant: "error",
-        });
-      } finally {
-        savingRef.current = false;
+        return;
       }
+
+      const executeBackendSave = async () => {
+        savingRef.current = true;
+        try {
+          const payloadCommon = {
+            scopeType,
+            categoryIds: scopeType === "categories" ? selectedCategoryIds : [],
+            categoryId:
+              scopeType === "categories" && selectedCategoryIds.length === 1
+                ? selectedCategoryIds[0]
+                : null,
+            name: budgetName.trim() || null,
+            limitAmount: numericLimit,
+            period,
+            alertThresholdPercent: numericThreshold,
+            startDate:
+              period === "custom" ? `${customStart}T00:00:00.000Z` : null,
+            endDate: period === "custom" ? `${customEnd}T23:59:59.999Z` : null,
+          };
+          if (editingBackend) {
+            await updateBackendBudget(editingBackend._id, payloadCommon);
+          } else {
+            await createBackendBudget({
+              ...payloadCommon,
+              currency: "INR",
+            });
+          }
+          Keyboard.dismiss();
+          setEditorOpen(false);
+          showMessage({
+            title: editingBackend ? "Budget updated" : "Budget created",
+            message: "Your budget has been synced with Finora.",
+            variant: "success",
+          });
+        } catch (err) {
+          showMessage({
+            title: "Couldn’t save budget",
+            message: err instanceof Error ? err.message : "Please try again.",
+            variant: "error",
+          });
+        } finally {
+          savingRef.current = false;
+        }
+      };
+
+      const overlapping =
+        scopeType === "categories"
+          ? findOverlappingBudgetCategories(
+              backendBudgets,
+              selectedCategoryIds,
+              period,
+              editingBackend?._id,
+            )
+          : [];
+      if (overlapping.length > 0) {
+        showConfirm({
+          title: "Overlapping category budget",
+          message: `${overlapping.join(", ")} ${overlapping.length === 1 ? "is" : "are"} already included in another ${period} budget. Expenses will count once in your summary, while each budget tracks its own limit. Continue?`,
+          confirmText: "Save anyway",
+          onConfirm: () => {
+            void executeBackendSave();
+          },
+        });
+        return;
+      }
+
+      await executeBackendSave();
       return;
     }
 
+    if (!scopeType || (scopeType === "categories" && !category)) {
+      showMessage({
+        title: "Choose a budget scope",
+        message: "Select “All expenses” or a category.",
+        variant: "warning",
+      });
+      return;
+    }
+
+    const effectiveLocalCategory =
+      scopeType === "all" ? "Overall" : category;
     const payload = {
-      category,
+      category: effectiveLocalCategory,
       limit: numericLimit,
       period,
       startDate: period === "custom" ? customStart : undefined,
@@ -479,7 +571,7 @@ export default function BudgetPlannerScreen() {
 
       <View style={styles.listHeader}>
         <Text style={styles.sectionTitle}>Category budgets</Text>
-        <Text style={styles.muted}>{itemCount} budgets</Text>
+        <Text style={styles.muted}>{formatBudgetCountLabel(itemCount)}</Text>
       </View>
 
       {!sessionChecked || (isAuthenticated && isLoading && backendBudgets.length === 0) ? (
@@ -508,30 +600,43 @@ export default function BudgetPlannerScreen() {
           />
         ) : (
           <>
-            {backendBudgets.map((b) => (
-              <BudgetCategoryCard
-                key={b._id}
-                budget={{
-                  id: b._id,
-                  category: b.category?.name ?? "Overall",
-                  limit: b.limitAmount,
-                  period:
-                    b.period === "weekly" || b.period === "custom"
-                      ? b.period
-                      : "monthly",
-                }}
-                title={b.name || b.category?.name || "Overall budget"}
-                budgetLimit={b.limitAmount}
-                categorySpent={b.spentAmount}
-                usagePercent={b.utilizationPercent}
-                alertStatus={b.alertStatus}
-                hideBalance={hideBalance}
-                editableInPeriod
-                onPressDetails={() => openDetails(b)}
-                onEdit={() => openBackendEditor(b)}
-                onDelete={() => confirmDeleteBackend(b)}
-              />
-            ))}
+            {backendBudgets.map((b) => {
+              const scopeNames =
+                b.categories && b.categories.length > 0
+                  ? b.categories.map((c) => c.name).join(", ")
+                  : b.category?.name ?? null;
+              const scopeLabel =
+                b.scopeType === "all" && !b.needsScopeSelection
+                  ? "All expenses"
+                  : scopeNames;
+              return (
+                <BudgetCategoryCard
+                  key={b._id}
+                  budget={{
+                    id: b._id,
+                    category: scopeNames ?? "All expenses",
+                    limit: b.limitAmount,
+                    period:
+                      b.period === "weekly" || b.period === "custom"
+                        ? b.period
+                        : "monthly",
+                  }}
+                  title={b.name || scopeNames || "All expenses budget"}
+                  scopeLabel={b.name && scopeLabel ? scopeLabel : undefined}
+                  needsScopeSelection={Boolean(b.needsScopeSelection)}
+                  budgetLimit={b.limitAmount}
+                  categorySpent={b.spentAmount}
+                  remainingAmount={b.remainingAmount}
+                  usagePercent={b.utilizationPercent}
+                  alertStatus={b.alertStatus}
+                  hideBalance={hideBalance}
+                  editableInPeriod
+                  onPressDetails={() => openDetails(b)}
+                  onEdit={() => openBackendEditor(b)}
+                  onDelete={() => confirmDeleteBackend(b)}
+                />
+              );
+            })}
             {pagination?.hasNextPage ? (
               <Action
                 title={isLoadingMore ? "Loading..." : "Load more"}
@@ -578,6 +683,8 @@ export default function BudgetPlannerScreen() {
         isAuthenticated={isAuthenticated}
         categories={categoryOptions}
         budgetName={budgetName}
+        scopeType={scopeType}
+        selectedCategoryIds={selectedCategoryIds}
         category={category}
         limit={limit}
         alertThreshold={alertThreshold}
@@ -586,6 +693,17 @@ export default function BudgetPlannerScreen() {
         hideBalance={hideBalance}
         submitting={isCreating || isUpdating}
         onChangeBudgetName={setBudgetName}
+        onChangeScopeType={(nextScope) => {
+          setScopeType(nextScope);
+          if (nextScope === "all") {
+            setSelectedCategoryIds([]);
+          }
+        }}
+        onToggleCategoryId={(id) => {
+          setSelectedCategoryIds((prev) =>
+            prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+          );
+        }}
         onChangeCategory={setCategory}
         onChangeLimit={setLimit}
         onChangeAlertThreshold={setAlertThreshold}

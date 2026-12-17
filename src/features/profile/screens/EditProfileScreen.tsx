@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, View } from "react-native";
-import { router } from "expo-router";
+import { router, useFocusEffect } from "expo-router";
 import * as DocumentPicker from "expo-document-picker";
 import { Camera, ShieldCheck } from "lucide-react-native";
 import { SairaText as Text } from "../../../components/SairaText";
@@ -24,9 +24,7 @@ export function EditProfileScreen() {
 
   const [user, setUser] = useState<CachedAuthUser | null>(null);
   const [name, setName] = useState("");
-  const [openingBalance, setOpeningBalance] = useState("0");
   const [nameError, setNameError] = useState<string | undefined>();
-  const [balanceError, setBalanceError] = useState<string | undefined>();
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -42,7 +40,6 @@ export function EditProfileScreen() {
         hasCached = true;
         setUser(cached);
         setName(cached.name || cached.displayName || "");
-        setOpeningBalance(String(cached.openingBalance ?? 0));
         setLoading(false);
       } else {
         setLoading(true);
@@ -52,7 +49,6 @@ export function EditProfileScreen() {
         const res = await fetchMyProfile();
         setUser(res.user);
         setName(res.user.name || res.user.displayName || "");
-        setOpeningBalance(String(res.user.openingBalance ?? 0));
       }
     } catch (err) {
       if (!hasCached) {
@@ -65,9 +61,11 @@ export function EditProfileScreen() {
     }
   }, []);
 
-  useEffect(() => {
-    void load();
-  }, [load]);
+  useFocusEffect(
+    useCallback(() => {
+      void load();
+    }, [load]),
+  );
 
   const handleSave = async () => {
     const trimmed = name.trim();
@@ -80,14 +78,6 @@ export function EditProfileScreen() {
       setNameError(undefined);
     }
 
-    const parsedBalance = Number(openingBalance);
-    if (!Number.isFinite(parsedBalance)) {
-      setBalanceError("Opening balance must be a valid number.");
-      hasError = true;
-    } else {
-      setBalanceError(undefined);
-    }
-
     if (hasError) return;
 
     setSaving(true);
@@ -95,7 +85,6 @@ export function EditProfileScreen() {
       const updated = await updateMyProfile({
         name: trimmed,
         displayName: trimmed,
-        openingBalance: parsedBalance,
       });
       setUser(updated.user);
       toast.success(t("profile.profileUpdated"));
@@ -211,19 +200,6 @@ export function EditProfileScreen() {
               value={user?.email || ""}
               editable={false}
               description="Email is linked to your Finora account."
-            />
-
-            <FormInput
-              label={t("profile.openingBalance")}
-              value={openingBalance}
-              onChangeText={(v) => {
-                setOpeningBalance(v);
-                if (balanceError) setBalanceError(undefined);
-              }}
-              error={balanceError}
-              editable={!loading && !saving}
-              keyboardType="numeric"
-              placeholder="0"
             />
           </Card>
 

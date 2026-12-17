@@ -28,6 +28,8 @@ export type LedgerTransactionType =
   | "transfer"
   | "opening_balance"
   | "liability_payment"
+  | "goal_transfer_in"
+  | "goal_transfer_out"
   | "goal_allocation"
   | "goal_release"
   | "investment_purchase"

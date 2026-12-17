@@ -70,7 +70,7 @@ export function AddTransactionAmountAndCategory({
           </View>
         </Card>
       </Pressable>
-      {type === "expense" ? (
+      {type === "expense" || type === "income" ? (
         <View style={styles.fieldGroup}>
           <Text style={styles.label}>Category</Text>
           <View style={styles.categoryGrid}>

@@ -10,6 +10,7 @@ import {
   updateTransactionApi,
 } from "../../services/transaction/transaction.api";
 import { mapBackendTransactionToUi } from "../../services/transaction/transaction.service";
+import { emitTransactionMutated } from "../../services/transaction/transactionEvents";
 import type {
   BackendAccountRef,
   BackendCategoryRef,
@@ -207,6 +208,7 @@ export const useTransactionStore = create<TransactionApiStoreState>((set, get) =
         get().fetchTransactions({ reset: true }),
         get().fetchTransactionSummary(),
         get().syncReferenceData().catch(() => undefined),
+        emitTransactionMutated(),
       ]);
       return mapped;
     } catch (err) {
@@ -230,6 +232,7 @@ export const useTransactionStore = create<TransactionApiStoreState>((set, get) =
         get().fetchTransactions({ reset: true }),
         get().fetchTransactionSummary(),
         get().syncReferenceData().catch(() => undefined),
+        emitTransactionMutated(),
       ]);
       return mapped;
     } catch (err) {
@@ -253,6 +256,7 @@ export const useTransactionStore = create<TransactionApiStoreState>((set, get) =
         get().fetchTransactions({ reset: true }),
         get().fetchTransactionSummary(),
         get().syncReferenceData().catch(() => undefined),
+        emitTransactionMutated(),
       ]);
     } catch (err) {
       const message = err instanceof Error ? err.message : "Could not delete transaction.";

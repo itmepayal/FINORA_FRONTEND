@@ -8,6 +8,8 @@
       "developmentClient": true,
       "distribution": "internal",
       "env": {
+        "EXPO_PUBLIC_API_URL": "http://10.147.138.5:8000/api/v1",
+        "EXPO_PUBLIC_AUTH_API_URL": "http://10.147.138.5:8000/api/v1",
         "EXPO_PUBLIC_ALLOW_CLEARTEXT": "true",
         "EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID": "266841107618-i5vgcfmplh0e1vn1n4ou14aujk1ahear.apps.googleusercontent.com"
       },
@@ -18,6 +20,8 @@
     "preview": {
       "distribution": "internal",
       "env": {
+        "EXPO_PUBLIC_API_URL": "http://10.147.138.5:8000/api/v1",
+        "EXPO_PUBLIC_AUTH_API_URL": "http://10.147.138.5:8000/api/v1",
         "EXPO_PUBLIC_ALLOW_CLEARTEXT": "true",
         "EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID": "266841107618-i5vgcfmplh0e1vn1n4ou14aujk1ahear.apps.googleusercontent.com"
       },

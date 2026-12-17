@@ -5,6 +5,7 @@ import {
   Bell,
   CalendarClock,
   ChevronRight,
+  Info,
   PiggyBank,
   Target,
   TrendingDown,
@@ -13,6 +14,7 @@ import {
 import { SairaText as Text } from "../../../components/SairaText";
 import { UserAvatar } from "../../../components/UserAvatar";
 import { Action, Card, EmptyState, RowLink, Screen, SectionHeader } from "../../../components/ui/index";
+import { Sheet } from "../../../components/shared/FeatureScreenShared";
 import {
   getAuthSession,
   getCachedUser,
@@ -32,10 +34,17 @@ import {
 import { useTransactionStore } from "../../../store/transaction/transaction.store";
 import { useAccountsStore } from "../../../store/accounts/accounts.store";
 import { useBudgetStore } from "../../../store/budgets/budget.store";
+import { formatBudgetMetrics } from "../../budgets/utils/budgetHelpers";
 import { useDashboardStore } from "../../../store/dashboard/dashboard.store";
 import { colors, gradients } from "../../../theme";
 import { formatFinancialAmount } from "../../../utils/financial-display";
-import { dayLabel, getSpendingSeries, sumExpenses, type Range } from "../dashboardUtils";
+import {
+  dayLabel,
+  getSpendingSeries,
+  resolveDashboardRecentTransactions,
+  sumExpenses,
+  type Range,
+} from "../dashboardUtils";
 import { styles, SummaryCard } from "../dashboardParts";
 import { RecentTransactionsCard } from "../components/RecentTransactionsCard";
 import { SpendingChartCard } from "../components/SpendingChartCard";
@@ -46,6 +55,7 @@ export function HomeScreen() {
   const openingBalance = useTransactions((state) => state.openingBalance);
   const hideBalance = useTransactions((state) => state.preferences.hideBalance);
   const [range, setRange] = useState<Range>("1M");
+  const [safeToSpendModalVisible, setSafeToSpendModalVisible] = useState(false);
   const [cachedUser, setCachedUser] = useState<CachedAuthUser | null>(null);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const now = useMemo(() => new Date(), []);
@@ -112,10 +122,15 @@ export function HomeScreen() {
   );
 
   const activeTransactions = isAuthenticated ? apiTransactions : transactions;
-  const effectiveOpeningBalance =
-    isAuthenticated && typeof cachedUser?.openingBalance === "number"
-      ? cachedUser.openingBalance
-      : openingBalance;
+  const effectiveOpeningBalance = useMemo(() => {
+    if (!isAuthenticated) return openingBalance;
+    return fromPaise(
+      storeAccounts.reduce(
+        (sum, acc) => sum + toPaise(acc.openingBalance ?? 0),
+        0,
+      ),
+    );
+  }, [isAuthenticated, openingBalance, storeAccounts]);
 
   const totals = useMemo(() => {
     const computed = getFinancialTotals(activeTransactions, effectiveOpeningBalance, now);
@@ -192,25 +207,15 @@ export function HomeScreen() {
   ]);
   const monthSpent = useMemo(() => sumExpenses(getMonthTransactions(activeTransactions, now), () => true), [activeTransactions, now]);
 
-  const recent: Transaction[] = useMemo(() => {
-    if (isAuthenticated && overview?.recentTransactions?.length) {
-      const catNames = new Map(
-        overview.spendingBreakdown.map((c) => [c.categoryId, c.name]),
-      );
-      return overview.recentTransactions.map((tx) => ({
-        id: tx._id,
-        name: tx.name,
-        category: (tx.categoryId && catNames.get(tx.categoryId)) || tx.type,
-        date: tx.occurredAt,
-        amount: tx.type === "expense" ? -Math.abs(tx.amount) : tx.amount,
-        type: tx.type === "income" || tx.type === "expense" || tx.type === "transfer" ? tx.type : "expense",
-        icon: "receipt",
-      }));
-    }
-    return [...activeTransactions]
-      .sort((a, b) => +new Date(b.date) - +new Date(a.date))
-      .slice(0, 4);
-  }, [activeTransactions, isAuthenticated, overview]);
+  const recent: Transaction[] = useMemo(
+    () =>
+      resolveDashboardRecentTransactions({
+        isAuthenticated,
+        overview,
+        activeTransactions,
+      }),
+    [activeTransactions, isAuthenticated, overview],
+  );
 
   const series = useMemo(() => {
     if (isAuthenticated && cashflow && cashflow.range === range) {
@@ -315,10 +320,18 @@ export function HomeScreen() {
           </Text>
         ) : null}
         <View style={styles.divider} />
-        <View style={styles.row}>
-          <Text style={styles.label}>Safe to spend today</Text>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="How is safe to spend today calculated"
+          onPress={() => setSafeToSpendModalVisible(true)}
+          style={({ pressed }) => [styles.row, pressed && styles.pressed]}
+        >
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+            <Text style={styles.label}>Safe to spend today</Text>
+            <Info size={14} color="rgba(255,255,255,0.75)" />
+          </View>
           <Text style={styles.safeAmount}>{money(safeToSpendToday)}</Text>
-        </View>
+        </Pressable>
       </Card>
 
       {isOverviewUnavailable ? (
@@ -336,8 +349,21 @@ export function HomeScreen() {
         </Card>
       ) : null}
 
+      {isAuthenticated && overview && overview.accounts.accountCount === 0 ? (
+        <Card>
+          <EmptyState
+            title="Add your first account"
+            detail="Set up a bank, wallet, or cash account with its current opening balance."
+          />
+          <Action
+            title="Add account"
+            onPress={() => router.push("/(tabs)/accounts" as never)}
+          />
+        </Card>
+      ) : null}
+
       <View style={styles.summaryRow}>
-        <SummaryCard label="Income" value={money(totals.availableFunds)} color={colors.income} icon={TrendingUp} />
+        <SummaryCard label="Income" value={money(totals.income)} color={colors.income} icon={TrendingUp} />
         <SummaryCard label="Expenses" value={money(totals.expenses)} color={colors.expense} icon={TrendingDown} />
       </View>
 
@@ -384,8 +410,19 @@ export function HomeScreen() {
         <View style={styles.flex}>
           <Text style={styles.greeting}>Budget planner</Text>
           <Text style={styles.subtle}>
-            {isAuthenticated && (overview?.budgets ?? budgetSummary) && (overview?.budgets.totalBudgets ?? budgetSummary?.totalBudgets ?? 0) > 0
-              ? `${money(overview?.budgets.totalSpentAmount ?? budgetSummary?.totalSpentAmount ?? 0)} of ${money(overview?.budgets.totalBudgetAmount ?? budgetSummary?.totalBudgetAmount ?? 0)}${(overview?.budgets.approachingBudgets ?? budgetSummary?.approachingBudgets ?? 0) + (overview?.budgets.exceededBudgets ?? budgetSummary?.exceededBudgets ?? 0) > 0 ? ` · ${(overview?.budgets.approachingBudgets ?? budgetSummary?.approachingBudgets ?? 0) + (overview?.budgets.exceededBudgets ?? budgetSummary?.exceededBudgets ?? 0)} alerts` : ""}`
+            {isAuthenticated && (budgetSummary || overview?.budgets) && (budgetSummary?.totalBudgets ?? overview?.budgets.totalBudgets ?? 0) > 0
+              ? (() => {
+                  const m = formatBudgetMetrics({
+                    limitAmount: budgetSummary?.totalBudgetAmount ?? overview?.budgets.totalBudgetAmount ?? 0,
+                    spentAmount: budgetSummary?.totalSpentAmount ?? overview?.budgets.totalSpentAmount ?? 0,
+                    remainingAmount: budgetSummary?.totalRemainingAmount,
+                    utilizationPercent: budgetSummary?.overallUtilizationPercent ?? overview?.budgets.overallUtilizationPercent,
+                  });
+                  const alertCount =
+                    (budgetSummary?.approachingBudgets ?? overview?.budgets.approachingBudgets ?? 0) +
+                    (budgetSummary?.exceededBudgets ?? overview?.budgets.exceededBudgets ?? 0);
+                  return `${money(m.spent)} of ${money(m.limit)}${alertCount > 0 ? ` · ${alertCount} ${alertCount === 1 ? "alert" : "alerts"}` : ""}`;
+                })()
               : `${money(monthSpent)} spent this month`}
           </Text>
         </View>
@@ -426,7 +463,14 @@ export function HomeScreen() {
             value={money(overview.upcomingBills.totalAmount)}
             icon={<CalendarClock size={18} color={colors.warning} />}
             last={overview.spendingBreakdown.length === 0}
-            onPress={() => router.push("/screens/bills" as never)}
+            onPress={() => {
+              const firstBillId = overview.upcomingBills.items[0]?._id;
+              router.push(
+                (firstBillId
+                  ? `/screens/bills?tab=Upcoming&billId=${encodeURIComponent(firstBillId)}`
+                  : "/screens/bills?tab=Upcoming") as never,
+              );
+            }}
           />
           {overview.spendingBreakdown.length > 0 ? (
             <RowLink
@@ -445,6 +489,67 @@ export function HomeScreen() {
       ) : null}
 
       <DashboardStreakWidget />
+
+      <Sheet
+        visible={safeToSpendModalVisible}
+        title="How is Safe to Spend calculated?"
+        onClose={() => setSafeToSpendModalVisible(false)}
+      >
+        {overview?.cashflow.safeToSpendBreakdown ? (
+          <View style={{ gap: 10 }}>
+            <View style={styles.row}>
+              <Text style={styles.subtle}>Available balance</Text>
+              <Text style={styles.sectionTitle}>
+                {money(overview.cashflow.safeToSpendBreakdown.availableBalance)}
+              </Text>
+            </View>
+            {(overview.cashflow.safeToSpendBreakdown.overdueUnpaidBills ?? 0) > 0 ? (
+              <View style={styles.row}>
+                <Text style={styles.subtle}>− Overdue unpaid bills</Text>
+                <Text style={styles.sectionTitle}>
+                  {money(overview.cashflow.safeToSpendBreakdown.overdueUnpaidBills ?? 0)}
+                </Text>
+              </View>
+            ) : null}
+            <View style={styles.row}>
+              <Text style={styles.subtle}>− Upcoming bills this month</Text>
+              <Text style={styles.sectionTitle}>
+                {money(overview.cashflow.safeToSpendBreakdown.upcomingBillsDueThisMonth)}
+              </Text>
+            </View>
+            <View style={styles.row}>
+              <Text style={styles.subtle}>
+                − Minimum buffer (
+                {overview.cashflow.safeToSpendBreakdown.isCustomBuffer
+                  ? "Custom"
+                  : "10% of income"}
+                )
+              </Text>
+              <Text style={styles.sectionTitle}>
+                {money(overview.cashflow.safeToSpendBreakdown.minBuffer)}
+              </Text>
+            </View>
+            <View style={styles.row}>
+              <Text style={styles.subtle}>÷ Remaining days in month</Text>
+              <Text style={styles.sectionTitle}>
+                {overview.cashflow.safeToSpendBreakdown.remainingDaysInMonth} days
+              </Text>
+            </View>
+            <View style={styles.divider} />
+            <View style={styles.row}>
+              <Text style={styles.sectionTitle}>Safe to spend today</Text>
+              <Text style={[styles.sectionTitle, { color: colors.primary }]}>
+                {money(overview.cashflow.safeToSpendBreakdown.safeToSpendToday)}
+              </Text>
+            </View>
+          </View>
+        ) : (
+          <Text style={styles.subtle}>
+            Calculated from your available balance minus upcoming monthly bills and your safety buffer, divided by the remaining days in the month.
+          </Text>
+        )}
+        <Action title="Got it" onPress={() => setSafeToSpendModalVisible(false)} />
+      </Sheet>
     </Screen>
   );
 }

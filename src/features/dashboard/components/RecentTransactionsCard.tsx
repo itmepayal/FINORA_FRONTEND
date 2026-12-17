@@ -26,22 +26,31 @@ export function RecentTransactionsCard({
       {recent.length ? (
         recent.map((transaction, index) => {
           const type = transactionType(transaction);
+          const ledgerType = transaction.ledgerType ?? (transaction.type as string);
           const isNeutral =
             type === "transfer" ||
-            (transaction.type as string) === "liability_payment" ||
-            (transaction.type as string) === "opening_balance";
+            ledgerType === "opening_balance" ||
+            ledgerType === "adjustment" ||
+            ledgerType === "reversal" ||
+            ledgerType === "liability_payment" ||
+            ledgerType === "goal_transfer_in" ||
+            ledgerType === "goal_transfer_out" ||
+            ledgerType === "goal_allocation" ||
+            ledgerType === "goal_release";
           const sign =
             !showAmounts || isNeutral
               ? ""
               : type === "income"
                 ? "+"
                 : "−";
-          const iconColor =
-            type === "expense"
+          const amountColor = isNeutral
+            ? colors.info
+            : transactionAmountColor(type);
+          const iconColor = isNeutral
+            ? colors.info
+            : type === "expense"
               ? colors.expense
-              : type === "income"
-                ? colors.income
-                : colors.info;
+              : colors.income;
           const date = new Date(transaction.date);
           const formattedTime = date
             .toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" })
@@ -52,7 +61,7 @@ export function RecentTransactionsCard({
               title={transaction.name}
               subtitle={`${transaction.category} · ${dayLabel(date)}, ${formattedTime}`}
               value={`${sign}${formatMoney(Math.abs(transaction.amount))}`}
-              valueColor={transactionAmountColor(type)}
+              valueColor={amountColor}
               icon={
                 <CategoryIcon
                   category={transaction.category}

@@ -8,12 +8,34 @@ export function fromPaise(paise: number): number {
   return Math.round(paise) / 100;
 }
 
+const NEUTRAL_LEDGER_TYPES = new Set([
+  "transfer",
+  "opening_balance",
+  "adjustment",
+  "reversal",
+  "goal_transfer_in",
+  "goal_transfer_out",
+  "goal_allocation",
+  "goal_release",
+  "liability_payment",
+]);
+
 export function transactionType(transaction: Transaction): TransactionType {
+  const ledgerRaw =
+    typeof transaction.ledgerType === "string"
+      ? transaction.ledgerType.trim().toLowerCase()
+      : "";
+  if (ledgerRaw) {
+    if (NEUTRAL_LEDGER_TYPES.has(ledgerRaw)) return "transfer";
+    if (ledgerRaw === "income") return "income";
+    if (ledgerRaw === "expense" || ledgerRaw === "loan_interest") return "expense";
+  }
+
   const raw = typeof transaction.type === "string" ? transaction.type.trim().toLowerCase() : "";
   if (raw === "income" || raw === "credit") return "income";
   if (raw === "expense" || raw === "debit") return "expense";
-  if (raw === "transfer") return "transfer";
-  return Number(transaction.amount) >= 0 ? "income" : "expense";
+  if (raw === "transfer" || NEUTRAL_LEDGER_TYPES.has(raw)) return "transfer";
+  return "transfer";
 }
 
 /** Excludes malformed records from financial summaries while keeping them inspectable in the ledger. */
@@ -102,10 +124,27 @@ export function transactionDeltaForAccount(transaction: Transaction, accountName
 export function getBudgetSpend(transactions: Transaction[], category: string, period: BudgetPeriod, now = new Date(), startDate?: string, endDate?: string) {
   const start = period === "custom" && startDate ? new Date(`${startDate.slice(0, 10)}T00:00:00`) : getPeriodStart(period, now);
   const end = period === "custom" && endDate ? new Date(endDate.length === 10 ? `${endDate}T23:59:59.999` : endDate) : now;
-  return transactions.reduce((total, transaction) => {
-    const matchesCategory = category === "All categories" || transaction.category === category || (category === "Others" && transaction.category === "Bills");
-    if (transactionType(transaction) !== "expense" || !matchesCategory) return total;
+  const targetNorm = category.trim().toLowerCase();
+  const isOverall = targetNorm === "all categories" || targetNorm === "overall";
+
+  const spentPaise = transactions.reduce((totalPaise, transaction) => {
+    const txCatNorm = transaction.category.trim().toLowerCase();
+    const matchesCategory = isOverall || txCatNorm === targetNorm;
+    if (!matchesCategory) return totalPaise;
+
     const date = new Date(transaction.date);
-    return date >= start && date <= end ? total + Math.abs(transaction.amount) : total;
+    if (date < start || date > end) return totalPaise;
+
+    const ledgerRaw =
+      typeof transaction.ledgerType === "string"
+        ? transaction.ledgerType.trim().toLowerCase()
+        : "";
+    if (ledgerRaw === "refund") {
+      return totalPaise - toPaise(Math.abs(transaction.amount));
+    }
+    if (transactionType(transaction) !== "expense") return totalPaise;
+    return totalPaise + toPaise(Math.abs(transaction.amount));
   }, 0);
+
+  return fromPaise(Math.max(0, spentPaise));
 }

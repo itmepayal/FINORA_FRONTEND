@@ -21,7 +21,7 @@ export async function getDashboardOverviewApi(
   params: DashboardOverviewParams = {},
 ): Promise<DashboardOverviewResponse> {
   const qs = buildQuery(params as Record<string, unknown>);
-  return apiRequest<DashboardOverviewResponse>(`/dashboard/overview${qs}`, {
+  return apiRequest<DashboardOverviewResponse>(`/dashboard/summary${qs}`, {
     method: "GET",
   });
 }

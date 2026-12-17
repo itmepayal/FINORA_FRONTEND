@@ -25,10 +25,17 @@ function buildQuery(params: Record<string, unknown>): string {
   return str ? `?${str}` : "";
 }
 
+function getLocalTzOffsetMinutes(): number {
+  return -new Date().getTimezoneOffset();
+}
+
 export async function getBudgetSummaryApi(
   params: BudgetSummaryParams = {},
 ): Promise<BudgetSummaryResponse> {
-  const qs = buildQuery(params as Record<string, unknown>);
+  const qs = buildQuery({
+    tzOffsetMinutes: getLocalTzOffsetMinutes(),
+    ...(params as Record<string, unknown>),
+  });
   return apiRequest<BudgetSummaryResponse>(`/budgets/summary${qs}`, {
     method: "GET",
   });
@@ -43,7 +50,10 @@ export async function getBudgetAlertsApi(): Promise<BudgetAlertsResponse> {
 export async function getBudgetsApi(
   params: ListBudgetsParams = {},
 ): Promise<ListBudgetsResponse> {
-  const qs = buildQuery(params as Record<string, unknown>);
+  const qs = buildQuery({
+    tzOffsetMinutes: getLocalTzOffsetMinutes(),
+    ...(params as Record<string, unknown>),
+  });
   return apiRequest<ListBudgetsResponse>(`/budgets${qs}`, {
     method: "GET",
   });

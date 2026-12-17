@@ -27,7 +27,10 @@ function buildQuery(params: Record<string, unknown>): string {
 export async function getGoalsApi(
   params: ListGoalsParams = {},
 ): Promise<ListGoalsResponse> {
-  const qs = buildQuery(params as Record<string, unknown>);
+  const qs = buildQuery({
+    tzOffsetMinutes: -new Date().getTimezoneOffset(),
+    ...(params as Record<string, unknown>),
+  });
   return apiRequest<ListGoalsResponse>(`/goals${qs}`, { method: "GET" });
 }
 
@@ -82,6 +85,16 @@ export async function createGoalContributionApi(
         ? { "Idempotency-Key": payload.idempotencyKey }
         : undefined,
     },
+  );
+}
+
+export async function deleteGoalContributionApi(
+  goalId: string,
+  contributionId: string,
+): Promise<{ goal: BackendGoal; deletedContributionId: string }> {
+  return apiRequest<{ goal: BackendGoal; deletedContributionId: string }>(
+    `/goals/${encodeURIComponent(goalId)}/contributions/${encodeURIComponent(contributionId)}`,
+    { method: "DELETE" },
   );
 }
 

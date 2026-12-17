@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Pressable, Share, View } from "react-native";
-import { useFocusEffect, useLocalSearchParams } from "expo-router";
+import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import {
   ArrowDownLeft, ArrowLeftRight, ArrowRight, ArrowUpRight, CalendarDays, Clock3,
   CreditCard, FileText, Hash, Paperclip, Pencil, Share2, Tag, Trash2, Wallet,
@@ -14,7 +14,11 @@ import { formatCurrency, transactionType, useTransactions } from "../../../store
 import { useTransactionStore } from "../../../store/transaction/transaction.store";
 import { useAttachmentStore } from "../../../store/attachments/attachments.store";
 import { TransactionReceiptsSection } from "../components/TransactionReceiptsSection";
-import { resolveOrCreateCategoryId } from "../../../services/transaction/transaction.service";
+import {
+  getLedgerTransactionLabel,
+  isSystemLedgerTransaction,
+  resolveOrCreateCategoryId,
+} from "../../../services/transaction/transaction.service";
 import { getAuthSession } from "../../auth/services/authSession.service";
 import { colors, gradients } from "../../../theme";
 import { safeBack } from "../../../utils/navigation";
@@ -112,21 +116,47 @@ export function TransactionDetailScreen() {
   }
 
   const type = transactionType(item);
-  const prefix = type === "income" ? "+" : type === "expense" ? "−" : "↔ ";
-  const amountColor = transactionAmountColor(type);
-  const typeLabel = type === "income" ? "Credit · Income" : type === "expense" ? "Debit · Expense" : "Transfer";
-  const TypeIcon = type === "income" ? ArrowDownLeft : type === "expense" ? ArrowUpRight : ArrowLeftRight;
-  const tint = type === "income" ? colors.primarySoft : type === "expense" ? colors.expenseCard : colors.cardElevated;
+  const isSystemLedger = isSystemLedgerTransaction(item);
+  const prefix = isSystemLedger
+    ? ""
+    : type === "income"
+      ? "+"
+      : type === "expense"
+        ? "−"
+        : "↔ ";
+  const amountColor = isSystemLedger ? colors.info : transactionAmountColor(type);
+  const typeLabel = isSystemLedger && item.ledgerType
+    ? getLedgerTransactionLabel(item.ledgerType)
+    : type === "income"
+      ? "Credit · Income"
+      : type === "expense"
+        ? "Debit · Expense"
+        : "Transfer";
+  const TypeIcon = isSystemLedger
+    ? FileText
+    : type === "income"
+      ? ArrowDownLeft
+      : type === "expense"
+        ? ArrowUpRight
+        : ArrowLeftRight;
+  const tint = isSystemLedger
+    ? colors.cardElevated
+    : type === "income"
+      ? colors.primarySoft
+      : type === "expense"
+        ? colors.expenseCard
+        : colors.cardElevated;
   const { day, time } = formatDateParts(item.date);
   const amountText = formatFinancialAmount(Math.abs(item.amount), hideBalance, formatCurrency);
   const goalAllocation = item.note?.startsWith("Goal allocation") ?? false;
-  const editable = !goalAllocation && !item.note?.startsWith("Marked paid in Finora");
+  const editable = !isSystemLedger;
 
   const openEditor = () => {
+    if (!editable) return;
     setName(item.name); setAmount(String(Math.abs(item.amount))); setCategory(item.category); setNote(item.note ?? ""); setEditing(true);
   };
   const saveChanges = async () => {
-    if (isUpdating) return;
+    if (isUpdating || !editable) return;
     const value = Number(amount);
     if (!name.trim() || !Number.isFinite(value) || value <= 0) {
       showMessage({ title: "Check transaction details", message: "Enter a name and an amount greater than zero.", variant: "warning" });
@@ -221,10 +251,27 @@ export function TransactionDetailScreen() {
         isAuthenticated={isAuthenticated}
       />
       <View style={styles.actions}>
+        {item.relatedEntityType === "bill" && (item.billId || item.relatedEntityId) ? (
+          <Action
+            title="View bill details"
+            secondary
+            onPress={() =>
+              router.push(
+                `/screens/bills?billId=${encodeURIComponent(String(item.billId ?? item.relatedEntityId))}&tab=Paid` as never,
+              )
+            }
+          />
+        ) : null}
         {editable ? <Action title="Edit transaction" secondary icon={<Pencil size={18} color={colors.primary} />} onPress={openEditor} /> : null}
-        {!goalAllocation ? <Action title="Delete transaction" destructive icon={<Trash2 size={18} color={colors.expense} />} onPress={confirmDelete} /> : null}
+        {editable ? <Action title="Delete transaction" destructive icon={<Trash2 size={18} color={colors.expense} />} onPress={confirmDelete} /> : null}
       </View>
-      {goalAllocation ? <Text accessibilityRole="text" style={styles.readOnlyNote}>Goal allocation history is managed from Savings Goals and cannot be removed here.</Text> : null}
+      {isSystemLedger ? (
+        <Text accessibilityRole="text" style={styles.readOnlyNote}>
+          {goalAllocation
+            ? "Goal allocation history is managed from Savings Goals and cannot be removed here."
+            : "This is a system-generated ledger entry and cannot be edited or deleted."}
+        </Text>
+      ) : null}
       <Sheet visible={editing} title="Edit transaction" onClose={() => setEditing(false)}>
         <FormInput label="Name" value={name} onChangeText={setName} />
         <FormInput label="Amount (₹)" value={amount} onChangeText={setAmount} keyboardType="decimal-pad" secureTextEntry={hideBalance} />

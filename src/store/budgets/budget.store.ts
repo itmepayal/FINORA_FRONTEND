@@ -24,6 +24,7 @@ import type {
   ListBudgetsParams,
   UpdateBudgetPayload,
 } from "../../services/budgets/budgets.types";
+import { onTransactionMutated } from "../../services/transaction/transactionEvents";
 
 interface BudgetStoreState {
   budgets: BackendBudget[];
@@ -321,3 +322,18 @@ export const useBudgetStore = create<BudgetStoreState>((set, get) => ({
       detailsError: null,
     }),
 }));
+
+onTransactionMutated(async () => {
+  const state = useBudgetStore.getState();
+  if (
+    state.budgets.length > 0 ||
+    state.summary !== null ||
+    state.alerts.length > 0
+  ) {
+    await Promise.all([
+      state.fetchBudgets({ ...state.activeParams, page: 1, refresh: true }),
+      state.fetchBudgetSummary({ period: state.activeParams.period }),
+      state.fetchBudgetAlerts(),
+    ]);
+  }
+});

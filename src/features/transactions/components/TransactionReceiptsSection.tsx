@@ -9,6 +9,8 @@ import { useAttachmentStore } from "../../../store/attachments/attachments.store
 import type { BackendAttachment } from "../../../services/attachments/attachments.types";
 import { colors, radius, spacing, typography } from "../../../theme";
 
+const EMPTY_ATTACHMENTS: BackendAttachment[] = [];
+
 export function TransactionReceiptsSection({
   transactionId,
   isAuthenticated,
@@ -17,8 +19,10 @@ export function TransactionReceiptsSection({
   isAuthenticated: boolean;
 }) {
   const attachments = useAttachmentStore(
-    (s) => s.byTransaction[transactionId] ?? [],
+    (s) => s.byTransaction[transactionId] ?? EMPTY_ATTACHMENTS,
   );
+  const isLoading = useAttachmentStore((s) => s.isLoading);
+  const error = useAttachmentStore((s) => s.error);
   const isUploading = useAttachmentStore((s) => s.isUploading);
   const isDeleting = useAttachmentStore((s) => s.isDeleting);
   const uploadAttachment = useAttachmentStore((s) => s.uploadAttachment);
@@ -118,8 +122,11 @@ export function TransactionReceiptsSection({
       {attachments.length === 0 ? (
         <Card style={s.emptyCard}>
           <Text style={s.muted}>
-            No receipts attached yet. Add a JPEG, PNG, or WebP receipt (max 5
-            MB).
+            {isLoading
+              ? "Loading receipts..."
+              : error
+                ? error
+                : "No receipts attached yet. Add a JPEG, PNG, or WebP receipt (max 5 MB)."}
           </Text>
         </Card>
       ) : (

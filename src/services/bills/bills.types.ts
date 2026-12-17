@@ -1,11 +1,31 @@
-export type BillStatus = "upcoming" | "paid";
-export type BillRecurrence = "monthly" | "weekly" | "yearly" | "once";
+export const MAX_BILL_REMINDER_DAYS = 60;
+
+export type BillStatus = "upcoming" | "paying" | "paid";
+export type BillRecurrence =
+  | "monthly"
+  | "weekly"
+  | "biweekly"
+  | "quarterly"
+  | "half_yearly"
+  | "yearly"
+  | "custom"
+  | "once";
+export type SubscriptionLifecycleStatus = "active" | "paused" | "cancelled";
+export type BillPriority = "low" | "medium" | "high";
+
+export interface BillPriceHistoryEntry {
+  amount: number;
+  amountPaise: number;
+  changedAt: string;
+}
 
 export interface BackendBill {
   _id: string;
   userId: string;
   accountId: string | null;
   paidTransactionId: string | null;
+  seriesId?: string | null;
+  cycleDueDate?: string | null;
   name: string;
   amount: number;
   amountPaise: number;
@@ -16,8 +36,29 @@ export interface BackendBill {
   isOverdue: boolean;
   daysUntilDue: number;
   isSubscription: boolean;
+  subscriptionStatus?: SubscriptionLifecycleStatus | null;
   recurrence: BillRecurrence;
+  intervalDays?: number | null;
+  intervalMonths?: number | null;
+  anchorDay?: number | null;
+  endOfMonth?: boolean;
+  maxOccurrences?: number | null;
+  occurrenceCount?: number;
+  endDate?: string | null;
+  pausedAt?: string | null;
+  cancelledAt?: string | null;
+  cancellationReason?: string | null;
+  trialEndsAt?: string | null;
+  snoozedUntil?: string | null;
   reminderDays: number;
+  vendor?: string | null;
+  priority?: BillPriority;
+  tags?: string[];
+  priceHistory?: BillPriceHistoryEntry[];
+  icon?: string | null;
+  category?: string | null;
+  notes?: string | null;
+  deletedAt?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -48,6 +89,7 @@ export interface ListBillsParams {
   status?: BillStatus;
   recurrence?: BillRecurrence;
   isSubscription?: boolean;
+  subscriptionStatus?: SubscriptionLifecycleStatus;
   overdue?: boolean;
   search?: string;
   sortBy?: "dueDate" | "amount" | "createdAt";
@@ -78,8 +120,20 @@ export interface CreateBillPayload {
   currency?: string;
   dueDate: string;
   recurrence?: BillRecurrence;
+  intervalDays?: number | null;
+  intervalMonths?: number | null;
+  endOfMonth?: boolean;
+  maxOccurrences?: number | null;
+  endDate?: string | null;
+  trialEndsAt?: string | null;
   isSubscription?: boolean;
   reminderDays?: number;
+  vendor?: string | null;
+  priority?: BillPriority;
+  tags?: string[];
+  icon?: string | null;
+  category?: string | null;
+  notes?: string | null;
   accountId?: string | null;
 }
 
@@ -88,8 +142,20 @@ export interface UpdateBillPayload {
   amount?: number;
   dueDate?: string;
   recurrence?: BillRecurrence;
+  intervalDays?: number | null;
+  intervalMonths?: number | null;
+  endOfMonth?: boolean;
+  maxOccurrences?: number | null;
+  endDate?: string | null;
+  trialEndsAt?: string | null;
   isSubscription?: boolean;
   reminderDays?: number;
+  vendor?: string | null;
+  priority?: BillPriority;
+  tags?: string[];
+  icon?: string | null;
+  category?: string | null;
+  notes?: string | null;
   accountId?: string | null;
 }
 

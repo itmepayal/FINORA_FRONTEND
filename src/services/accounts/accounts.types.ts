@@ -41,6 +41,7 @@ export interface UpdateAccountPayload {
   name?: string;
   kind?: FinancialAccountKind;
   balance?: number;
+  reason?: string;
   currency?: string;
   isPrimary?: boolean;
   icon?: string;

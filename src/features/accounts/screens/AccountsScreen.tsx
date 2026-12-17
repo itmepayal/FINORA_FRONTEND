@@ -33,6 +33,7 @@ import {
   type Transaction,
 } from "../../../store/transactions";
 import { useAccountsStore } from "../../../store/accounts/accounts.store";
+import { useDashboardStore } from "../../../store/dashboard/dashboard.store";
 import { useTransactionStore } from "../../../store/transaction/transaction.store";
 import { useWealthStore } from "../../../store/wealth/wealth.store";
 import { getAuthSession } from "../../auth/services/authSession.service";
@@ -51,6 +52,7 @@ import { Reveal } from "../../activity/components/ActivityAnimations";
 import { AccountCard } from "../components/AccountCard";
 import { AccountLiabilitiesSection } from "../components/AccountLiabilitiesSection";
 import {
+  AccountAdjustBalanceSheet,
   AccountDetailsSheet,
   AccountEditorSheet,
   AccountTransferSheet,
@@ -280,13 +282,21 @@ export function AccountsScreen() {
   // Save/delete/transfer ke baad list aur total dobara lao.
   // Refresh fail ho to bhi action ko "failed" mat dikhao.
   const refreshAccounts = useCallback(async () => {
-    await Promise.allSettled([fetchAccounts(), fetchAccountsSummary()]);
-  }, [fetchAccounts, fetchAccountsSummary]);
+    await Promise.allSettled([
+      fetchAccounts(),
+      fetchAccountsSummary(),
+      fetchApiTransactions({ reset: true }),
+      useDashboardStore.getState().fetchOverview(),
+    ]);
+  }, [fetchAccounts, fetchAccountsSummary, fetchApiTransactions]);
 
   const [editorOpen, setEditorOpen] = useState(false);
   const [transferOpen, setTransferOpen] = useState(false);
   const [editing, setEditing] = useState<FinanceAccount | null>(null);
   const [details, setDetails] = useState<FinanceAccount | null>(null);
+  const [adjustTarget, setAdjustTarget] = useState<FinanceAccount | null>(null);
+  const [actualBalance, setActualBalance] = useState("");
+  const [adjustReason, setAdjustReason] = useState("");
   const [verifyingAccount, setVerifyingAccount] =
     useState<FinanceAccount | null>(null);
   const [name, setName] = useState("");
@@ -393,7 +403,7 @@ export function AccountsScreen() {
     setEditing(account ?? null);
     setName(account?.name ?? "");
     setKind(account?.kind ?? defaultKind);
-    setBalance(account ? String(account.balance) : "");
+    setBalance(account ? String(account.balance) : "0");
     setPrimary(account?.primary ?? accounts.length === 0);
     setEditorOpen(true);
   };
@@ -416,9 +426,12 @@ export function AccountsScreen() {
         a.name.toLowerCase() === trimmedName.toLowerCase() &&
         a.id !== editing?.id,
     );
+    const trimmedBalance = balance.trim();
     const hasValidBalance = editing
       ? true
-      : /^\d+(\.\d{1,2})?$/.test(balance.trim());
+      : trimmedBalance === "" || /^\d+(\.\d{1,2})?$/.test(trimmedBalance);
+    const parsedOpeningBalance =
+      trimmedBalance === "" ? 0 : parseMoney(trimmedBalance);
 
     if (!trimmedName || !hasValidBalance || isDuplicateName) {
       showMessage({
@@ -444,7 +457,7 @@ export function AccountsScreen() {
           await createBackendAccount({
             name: trimmedName,
             kind,
-            openingBalance: parseMoney(balance),
+            openingBalance: parsedOpeningBalance,
             currency: "INR",
             isPrimary: primary,
             icon: accountIcon(kind),
@@ -485,7 +498,7 @@ export function AccountsScreen() {
       addLocalAccount({
         name: trimmedName,
         kind,
-        balance: parseMoney(balance),
+        balance: parsedOpeningBalance,
         primary,
         icon: accountIcon(kind),
       });
@@ -498,6 +511,61 @@ export function AccountsScreen() {
         "Account details are saved on this device. Past activity has been kept and account references updated.",
       variant: "success",
     });
+  };
+
+  const handleConfirmAdjustBalance = async () => {
+    if (!adjustTarget || savingAccountRef.current) return;
+    const trimmedActual = actualBalance.trim();
+    const hasValidFormat = /^-?\d+(\.\d{1,2})?$/.test(trimmedActual);
+    const parsedActual = hasValidFormat ? Number(trimmedActual) : NaN;
+    if (!hasValidFormat || !Number.isFinite(parsedActual)) {
+      showMessage({
+        title: "Invalid balance",
+        message: "Please enter a valid actual account balance (up to 2 decimals).",
+        variant: "warning",
+      });
+      return;
+    }
+
+    if (isAuthenticated) {
+      savingAccountRef.current = true;
+      try {
+        await updateBackendAccount(adjustTarget.id, {
+          balance: parsedActual,
+          ...(adjustReason.trim() ? { reason: adjustReason.trim() } : {}),
+        });
+        await refreshAccounts();
+        if (!mountedRef.current) return;
+        setAdjustTarget(null);
+        setAdjustReason("");
+        setDetails(null);
+        successHaptic();
+        toast.success("Account balance reconciled.");
+      } catch (err) {
+        if (mountedRef.current) {
+          showMessage({
+            title: "Couldn’t adjust balance",
+            message: err instanceof Error ? err.message : "Please try again.",
+            variant: "error",
+          });
+        }
+      } finally {
+        savingAccountRef.current = false;
+      }
+      return;
+    }
+
+    updateLocalAccount(adjustTarget.id, {
+      name: adjustTarget.name,
+      kind: adjustTarget.kind,
+      balance: parsedActual,
+      primary: adjustTarget.primary,
+      icon: adjustTarget.icon,
+    });
+    setAdjustTarget(null);
+    setDetails(null);
+    successHaptic();
+    toast.success("Account balance updated.");
   };
 
   const saveTransfer = async () => {
@@ -690,7 +758,7 @@ export function AccountsScreen() {
       });
       return;
     }
-    if (accounts.length <= 1) {
+    if (!isAuthenticated && accounts.length <= 1) {
       showMessage({
         title: "Cannot delete last account",
         message: "Kam se kam ek asset account hona zaroori hai.",
@@ -1027,6 +1095,7 @@ export function AccountsScreen() {
         balance={balance}
         primary={primary}
         hideBalance={hideBalance}
+        saving={isCreatingAccount || isUpdatingAccount}
         onChangeName={setName}
         onChangeKind={setKind}
         onChangeBalance={setBalance}
@@ -1082,10 +1151,50 @@ export function AccountsScreen() {
       />
       <AccountDetailsSheet
         details={details}
+        openingBalance={
+          details && isAuthenticated
+            ? backendAccounts.find((a) => a._id === details.id)?.openingBalance
+            : undefined
+        }
         transactions={transactions}
         isAuthenticated={isAuthenticated}
         money={money}
+        onAdjustBalance={() => {
+          if (!details) return;
+          const target = details;
+          setDetails(null);
+          setActualBalance(String(target.balance));
+          setAdjustReason("");
+          setAdjustTarget(target);
+        }}
+        onEdit={() => {
+          if (!details) return;
+          const target = details;
+          setDetails(null);
+          openEditor(target);
+        }}
+        onDelete={() => {
+          if (!details) return;
+          const target = details;
+          setDetails(null);
+          void handleDeleteAccount(target);
+        }}
         onClose={() => setDetails(null)}
+      />
+      <AccountAdjustBalanceSheet
+        account={adjustTarget}
+        actualBalance={actualBalance}
+        reason={adjustReason}
+        hideBalance={hideBalance}
+        saving={isUpdatingAccount}
+        money={money}
+        onChangeActualBalance={setActualBalance}
+        onChangeReason={setAdjustReason}
+        onConfirm={() => void handleConfirmAdjustBalance()}
+        onClose={() => {
+          setAdjustTarget(null);
+          setAdjustReason("");
+        }}
       />
       <AccountVerificationSheet
         account={verifyingAccount}

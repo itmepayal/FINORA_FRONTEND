@@ -13,13 +13,14 @@ import { useRegistrationValidation } from "../hooks/useRegistrationValidation";
 import { authStyles as styles } from "../styles/auth.styles";
 import { signInWithGoogle } from "../services/googleAuth.service";
 import { registerWithEmail } from "../../../services/userApi.service";
+import { useAuthStore } from "../../../store/auth/auth.store";
 import { useTranslation } from "../../../i18n";
 
 export function CreateAccountScreen() {
   const { showMessage } = useFeedback();
   const { t } = useTranslation();
   const [enter] = useState(() => new Animated.Value(0));
-  const [googleLoading, setGoogleLoading] = useState(false);
+  const [isGoogleLoading, setIsGoogleLoading] = useState(false);
   const googleBusyRef = useRef(false);
 
   useEffect(() => {
@@ -46,14 +47,16 @@ export function CreateAccountScreen() {
 
   const onValidSubmit = useCallback(
     async (values: { name: string; email: string; password: string }) => {
+      useAuthStore.getState().beginAuthentication();
       try {
         await registerWithEmail({
           name: values.name,
           email: values.email,
           password: values.password,
         });
-        router.replace("/(tabs)" as never);
+        await useAuthStore.getState().completeAuthentication();
       } catch (error) {
+        useAuthStore.getState().cancelAuthentication();
         showMessage({
           title: t("auth.registerFailed"),
           message:
@@ -68,33 +71,48 @@ export function CreateAccountScreen() {
   );
 
   const form = useRegistrationValidation({ onValidSubmit });
+  const isSignUpLoading = form.submitting;
 
   const onGoogleSignUp = useCallback(async () => {
-    if (googleBusyRef.current || form.submitting) return;
+    if (googleBusyRef.current) return;
     googleBusyRef.current = true;
-    setGoogleLoading(true);
+    setIsGoogleLoading(true);
+    useAuthStore.getState().beginAuthentication();
     try {
       const result = await signInWithGoogle();
       if (result.status === "success") {
-        router.replace("/(tabs)" as never);
-      } else if (result.status === "unavailable") {
-        showMessage({
-          title: "Google Sign-In unavailable",
-          message: result.reason,
-          variant: "info",
-        });
-      } else if (result.status === "error") {
-        showMessage({
-          title: "Google Sign-In failed",
-          message: result.message,
-          variant: "error",
-        });
+        await useAuthStore.getState().completeAuthentication();
+      } else {
+        useAuthStore.getState().cancelAuthentication();
+        if (result.status === "unavailable") {
+          showMessage({
+            title: "Google Sign-In unavailable",
+            message: result.reason,
+            variant: "info",
+          });
+        } else if (result.status === "error") {
+          showMessage({
+            title: "Google Sign-In failed",
+            message: result.message,
+            variant: "error",
+          });
+        }
       }
+    } catch (error) {
+      useAuthStore.getState().cancelAuthentication();
+      showMessage({
+        title: "Google Sign-In failed",
+        message:
+          error instanceof Error
+            ? error.message
+            : "Unable to connect to Google Sign-In. Please try again.",
+        variant: "error",
+      });
     } finally {
       googleBusyRef.current = false;
-      setGoogleLoading(false);
+      setIsGoogleLoading(false);
     }
-  }, [form.submitting, showMessage]);
+  }, [showMessage]);
 
   return (
     <Screen>
@@ -120,8 +138,8 @@ export function CreateAccountScreen() {
               confirmPassword={form.confirmPassword}
               errors={form.errors}
               strength={form.strength}
-              submitting={form.submitting || googleLoading}
-              canSubmit={form.canSubmit && !googleLoading}
+              submitting={isSignUpLoading}
+              canSubmit={form.canSubmit}
               onChangeName={form.onChangeName}
               onChangeEmail={form.onChangeEmail}
               onChangePassword={form.onChangePassword}

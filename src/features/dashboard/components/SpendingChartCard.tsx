@@ -1,7 +1,7 @@
 import { Pressable, View } from "react-native";
 import { router } from "expo-router";
 import { SairaText as Text } from "../../../components/SairaText";
-import { Card, LineChart } from "../../../components/ui/index";
+import { Card, EmptyState, LineChart } from "../../../components/ui/index";
 import { RANGE_LABELS, RANGES, type Range } from "../dashboardUtils";
 import { styles } from "../dashboardParts";
 
@@ -36,12 +36,21 @@ export function SpendingChartCard({
         </Pressable>
       </View>
       <View style={styles.chartWrap}>
-        <View pointerEvents="none" style={styles.gridLines}>
-          <View style={styles.gridLine} />
-          <View style={styles.gridLine} />
-          <View style={styles.gridLine} />
-        </View>
-        <LineChart values={series.values} height={112} />
+        {series.values.filter((v) => v > 0).length < 2 ? (
+          <EmptyState
+            title="Not enough data yet"
+            detail="Add expenses across multiple days to see your spending trend."
+          />
+        ) : (
+          <>
+            <View pointerEvents="none" style={styles.gridLines}>
+              <View style={styles.gridLine} />
+              <View style={styles.gridLine} />
+              <View style={styles.gridLine} />
+            </View>
+            <LineChart values={series.values} height={112} />
+          </>
+        )}
       </View>
       <View style={styles.row}>
         <Text style={styles.axisLabel}>{series.start}</Text>

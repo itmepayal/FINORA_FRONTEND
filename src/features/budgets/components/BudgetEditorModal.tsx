@@ -3,7 +3,8 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { SairaText as Text } from "../../../components/SairaText";
 import { Action, Chip, FormInput } from "../../../components/ui";
 import type { Budget, BudgetPeriod } from "../../../store/transactions";
-import { spacing } from "../../../theme";
+import type { BudgetScopeType } from "../../../services/budgets/budgets.types";
+import { colors, spacing, typography } from "../../../theme";
 import { budgetPlannerStyles as styles } from "../styles/budgetPlannerStyles";
 
 const DEFAULT_CATEGORIES = [
@@ -18,7 +19,7 @@ const DEFAULT_CATEGORIES = [
 ];
 
 export type BudgetCategoryOption = {
-  id: string | null;
+  id: string;
   name: string;
 };
 
@@ -28,6 +29,8 @@ type Props = {
   isAuthenticated?: boolean;
   categories?: BudgetCategoryOption[];
   budgetName?: string;
+  scopeType: BudgetScopeType | null;
+  selectedCategoryIds: string[];
   category: string;
   limit: string;
   alertThreshold?: string;
@@ -36,6 +39,8 @@ type Props = {
   hideBalance: boolean;
   submitting?: boolean;
   onChangeBudgetName?: (value: string) => void;
+  onChangeScopeType: (value: BudgetScopeType) => void;
+  onToggleCategoryId: (id: string, name: string) => void;
   onChangeCategory: (value: string) => void;
   onChangeLimit: (value: string) => void;
   onChangeAlertThreshold?: (value: string) => void;
@@ -50,6 +55,8 @@ export function BudgetEditorModal({
   isAuthenticated = false,
   categories,
   budgetName = "",
+  scopeType,
+  selectedCategoryIds,
   category,
   limit,
   alertThreshold = "80",
@@ -58,6 +65,8 @@ export function BudgetEditorModal({
   hideBalance,
   submitting = false,
   onChangeBudgetName,
+  onChangeScopeType,
+  onToggleCategoryId,
   onChangeCategory,
   onChangeLimit,
   onChangeAlertThreshold,
@@ -70,6 +79,11 @@ export function BudgetEditorModal({
     categories && categories.length > 0
       ? categories
       : DEFAULT_CATEGORIES.map((name) => ({ id: name, name }));
+
+  const hasValidScope =
+    scopeType === "all" ||
+    (scopeType === "categories" &&
+      (isAuthenticated ? selectedCategoryIds.length > 0 : Boolean(category)));
 
   return (
     <Modal transparent visible={visible} animationType="slide" onRequestClose={onDismiss}>
@@ -99,17 +113,55 @@ export function BudgetEditorModal({
                 maxLength={80}
               />
             ) : null}
-            <Text style={styles.fieldLabel}>Category</Text>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: spacing.sm }}>
-              {categoryOptions.map((item) => (
-                <Chip
-                  key={item.id ?? "overall"}
-                  text={item.name}
-                  active={category === item.name}
-                  onPress={() => onChangeCategory(item.name)}
-                />
-              ))}
-            </ScrollView>
+
+            <Text style={styles.fieldLabel}>Budget scope</Text>
+            <View style={styles.periods}>
+              <Chip
+                text="Selected categories"
+                active={scopeType === "categories"}
+                onPress={() => onChangeScopeType("categories")}
+              />
+              <Chip
+                text="All expenses"
+                active={scopeType === "all"}
+                onPress={() => onChangeScopeType("all")}
+              />
+            </View>
+            {scopeType === null ? (
+              <Text style={localStyles.scopeHint}>
+                Choose &ldquo;Selected categories&rdquo; or &ldquo;All expenses&rdquo; to continue.
+              </Text>
+            ) : null}
+
+            {scopeType === "categories" ? (
+              <>
+                <Text style={styles.fieldLabel}>
+                  {isAuthenticated ? "Select one or more categories" : "Category"}
+                </Text>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: spacing.sm }}>
+                  {categoryOptions.map((item) => {
+                    const active = isAuthenticated
+                      ? selectedCategoryIds.includes(item.id)
+                      : category === item.name;
+                    return (
+                      <Chip
+                        key={item.id}
+                        text={item.name}
+                        active={active}
+                        onPress={() => {
+                          if (isAuthenticated) {
+                            onToggleCategoryId(item.id, item.name);
+                          } else {
+                            onChangeCategory(item.name);
+                          }
+                        }}
+                      />
+                    );
+                  })}
+                </ScrollView>
+              </>
+            ) : null}
+
             <FormInput
               label="Budget limit (₹)"
               value={limit}
@@ -139,7 +191,7 @@ export function BudgetEditorModal({
             <Action
               title={editing ? "Save changes" : "Create budget"}
               loading={submitting}
-              disabled={submitting}
+              disabled={submitting || !hasValidScope}
               onPress={onSave}
             />
           </ScrollView>
@@ -148,3 +200,10 @@ export function BudgetEditorModal({
     </Modal>
   );
 }
+
+const localStyles = StyleSheet.create({
+  scopeHint: {
+    color: colors.textMuted,
+    ...typography.caption,
+  },
+});

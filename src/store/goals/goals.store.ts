@@ -3,6 +3,7 @@ import {
   createGoalApi,
   createGoalContributionApi,
   deleteGoalApi,
+  deleteGoalContributionApi,
   getGoalByIdApi,
   getGoalContributionsApi,
   getGoalProgressApi,
@@ -67,6 +68,7 @@ interface GoalsStoreState {
     id: string,
     payload: ContributeGoalPayload,
   ) => Promise<ContributeGoalResponse>;
+  deleteContribution: (goalId: string, contributionId: string) => Promise<void>;
   updateGoalStatus: (
     id: string,
     payload: UpdateGoalStatusPayload,
@@ -240,6 +242,7 @@ export const useGoalsStore = create<GoalsStoreState>((set, get) => ({
       const created = await createGoalApi(payload);
       await Promise.all([
         get().fetchGoals({ page: 1 }),
+        useAccountsStore.getState().fetchAccounts().catch(() => undefined),
         useDashboardStore.getState().fetchOverview().catch(() => undefined),
       ]);
       return created;
@@ -259,6 +262,7 @@ export const useGoalsStore = create<GoalsStoreState>((set, get) => ({
       const updated = await updateGoalApi(id, payload);
       const tasks: Array<Promise<unknown>> = [
         get().fetchGoals({ page: 1 }),
+        useAccountsStore.getState().fetchAccounts().catch(() => undefined),
         useDashboardStore.getState().fetchOverview().catch(() => undefined),
       ];
       if (get().selectedGoalId === id) {
@@ -294,6 +298,7 @@ export const useGoalsStore = create<GoalsStoreState>((set, get) => ({
       }));
       await Promise.all([
         get().fetchGoals({ page: 1 }),
+        useAccountsStore.getState().fetchAccounts().catch(() => undefined),
         useDashboardStore.getState().fetchOverview().catch(() => undefined),
       ]);
     } catch (err) {
@@ -334,12 +339,37 @@ export const useGoalsStore = create<GoalsStoreState>((set, get) => ({
     }
   },
 
+  deleteContribution: async (goalId, contributionId) => {
+    set({ isContributing: true, error: null });
+    try {
+      await deleteGoalContributionApi(goalId, contributionId);
+      const tasks: Promise<unknown>[] = [
+        get().fetchGoals({ page: 1 }),
+        useAccountsStore.getState().fetchAccounts().catch(() => undefined),
+        useDashboardStore.getState().fetchOverview().catch(() => undefined),
+      ];
+      if (get().selectedGoalId === goalId) {
+        tasks.push(get().fetchGoalDetailsBundle(goalId));
+      }
+      await Promise.all(tasks);
+    } catch (err) {
+      set({
+        error:
+          err instanceof Error ? err.message : "Could not delete contribution.",
+      });
+      throw err;
+    } finally {
+      set({ isContributing: false });
+    }
+  },
+
   updateGoalStatus: async (id, payload) => {
     set({ isUpdatingStatus: true, error: null });
     try {
       const updated = await updateGoalStatusApi(id, payload);
       const tasks: Array<Promise<unknown>> = [
         get().fetchGoals({ page: 1 }),
+        useAccountsStore.getState().fetchAccounts().catch(() => undefined),
         useDashboardStore.getState().fetchOverview().catch(() => undefined),
       ];
       if (get().selectedGoalId === id) {

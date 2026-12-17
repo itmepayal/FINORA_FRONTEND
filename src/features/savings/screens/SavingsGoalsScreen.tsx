@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState } from "react";
-import { Pressable, RefreshControl, View } from "react-native";
+import { Alert, Pressable, RefreshControl, View } from "react-native";
+import * as Crypto from "expo-crypto";
 import { useFocusEffect } from "expo-router";
 import { Pencil, Plus, Trash2 } from "lucide-react-native";
 import { SairaText as Text } from "../../../components/SairaText";
@@ -99,6 +100,9 @@ export function SavingsGoalsScreen() {
   const updateBackendGoal = useGoalsStore((state) => state.updateGoal);
   const deleteBackendGoal = useGoalsStore((state) => state.deleteGoal);
   const contributeBackendGoal = useGoalsStore((state) => state.contributeToGoal);
+  const deleteBackendContribution = useGoalsStore(
+    (state) => state.deleteContribution,
+  );
   const updateBackendGoalStatus = useGoalsStore(
     (state) => state.updateGoalStatus,
   );
@@ -127,6 +131,7 @@ export function SavingsGoalsScreen() {
   const savingRef = useRef(false);
   const contributingRef = useRef(false);
   const deletingRef = useRef(false);
+  const contributionKeyRef = useRef<string>(Crypto.randomUUID());
 
   const accounts: FinanceAccount[] = isAuthenticated
     ? backendAccounts.map((a) => ({
@@ -204,24 +209,28 @@ export function SavingsGoalsScreen() {
 
   const saveGoal = async () => {
     if (savingRef.current || isCreating || isUpdating) return;
-    const validDate = !targetDate.trim() || isValidIsoDate(targetDate.trim());
+    const isEditingMode = Boolean(editing || editingBackend);
+    const validDate =
+      !isEditingMode || !targetDate.trim() || isValidIsoDate(targetDate.trim());
     if (
       !name.trim() ||
       !isPositive(target) ||
-      (monthly.trim() !== "" && !isPositive(monthly)) ||
+      (isEditingMode && monthly.trim() !== "" && !isPositive(monthly)) ||
       !validDate
     ) {
       showMessage({
         title: "Check your goal details",
-        message:
-          "Add a name, target above zero, and valid monthly contribution/date.",
+        message: isEditingMode
+          ? "Add a name, target above zero, and valid monthly contribution/date."
+          : "Add a goal name and a target amount above zero.",
         variant: "warning",
       });
       return;
     }
 
     const numericTarget = parseMoney(target);
-    const numericMonthly = monthly.trim() ? parseMoney(monthly) : null;
+    const numericMonthly =
+      isEditingMode && monthly.trim() ? parseMoney(monthly) : null;
 
     if (isAuthenticated) {
       if (editingBackend && numericTarget < editingBackend.savedAmount) {
@@ -249,10 +258,6 @@ export function SavingsGoalsScreen() {
             name: name.trim(),
             targetAmount: numericTarget,
             currency: "INR",
-            monthlyContribution: numericMonthly,
-            targetDate: targetDate.trim()
-              ? `${targetDate.trim()}T00:00:00.000Z`
-              : null,
             icon: "target",
           });
         }
@@ -320,6 +325,7 @@ export function SavingsGoalsScreen() {
     setMoneyBackendGoal(backendGoal ?? null);
     setMoneyAction(action);
     setAmount("");
+    contributionKeyRef.current = Crypto.randomUUID();
     setAccountId(
       accounts.find((a) => a.primary)?.id ?? accounts[0]?.id ?? "",
     );
@@ -346,32 +352,79 @@ export function SavingsGoalsScreen() {
         });
         return;
       }
-      contributingRef.current = true;
-      try {
-        await contributeBackendGoal(moneyBackendGoal._id, {
-          accountId,
-          amount: numericAmount,
-          direction: moneyAction === "add" ? "allocate" : "release",
-        });
-        setMoneyBackendGoal(null);
-        setMoneyGoal(null);
-        showMessage({
-          title:
-            moneyAction === "add"
-              ? "Contribution recorded"
-              : "Withdrawal recorded",
-          message: "Goal progress and account summary updated.",
-          variant: "success",
-        });
-      } catch (err) {
-        showMessage({
-          title: "Couldn’t update goal",
-          message: err instanceof Error ? err.message : "Please try again.",
-          variant: "error",
-        });
-      } finally {
-        contributingRef.current = false;
+      const submitContribution = async (
+        finalAmount: number,
+        confirmOverTarget?: boolean,
+      ) => {
+        contributingRef.current = true;
+        try {
+          await contributeBackendGoal(moneyBackendGoal._id, {
+            accountId,
+            amount: finalAmount,
+            direction: moneyAction === "add" ? "allocate" : "release",
+            idempotencyKey: contributionKeyRef.current,
+            confirmOverTarget,
+          });
+          contributionKeyRef.current = Crypto.randomUUID();
+          setMoneyBackendGoal(null);
+          setMoneyGoal(null);
+          showMessage({
+            title:
+              moneyAction === "add"
+                ? "Contribution recorded"
+                : "Withdrawal recorded",
+            message: "Goal progress and account summary updated.",
+            variant: "success",
+          });
+        } catch (err) {
+          showMessage({
+            title: "Couldn’t update goal",
+            message: err instanceof Error ? err.message : "Please try again.",
+            variant: "error",
+          });
+        } finally {
+          contributingRef.current = false;
+        }
+      };
+
+      if (
+        moneyAction === "add" &&
+        numericAmount > moneyBackendGoal.remainingAmount
+      ) {
+        const remaining = moneyBackendGoal.remainingAmount;
+        if (remaining > 0) {
+          Alert.alert(
+            "Exceeds goal target",
+            `You only need ${money(remaining)} to reach your target. Cap to ${money(remaining)} or add the full ${money(numericAmount)}?`,
+            [
+              { text: "Cancel", style: "cancel" },
+              {
+                text: `Cap to ${money(remaining)}`,
+                onPress: () => void submitContribution(remaining, false),
+              },
+              {
+                text: `Add ${money(numericAmount)}`,
+                onPress: () => void submitContribution(numericAmount, true),
+              },
+            ],
+          );
+        } else {
+          Alert.alert(
+            "Goal already completed",
+            `This goal has already reached its target. Do you still want to add ${money(numericAmount)}?`,
+            [
+              { text: "Cancel", style: "cancel" },
+              {
+                text: "Add anyway",
+                onPress: () => void submitContribution(numericAmount, true),
+              },
+            ],
+          );
+        }
+        return;
       }
+
+      await submitContribution(numericAmount, false);
       return;
     }
 
@@ -403,11 +456,14 @@ export function SavingsGoalsScreen() {
 
   const confirmDeleteBackend = (b: BackendGoal) => {
     if (deletingRef.current || isDeleting) return;
+    const message =
+      b.savedAmount > 0
+        ? `Deleting ${b.name} will release ${money(b.savedAmount)} back to your available balance. Transaction history will be preserved.`
+        : "This soft-deletes the goal while keeping its transaction history.";
     showConfirm({
       title: "Delete this goal?",
-      message:
-        "This soft-deletes the goal. Saved money stays in your accounts.",
-      confirmText: "Delete goal",
+      message,
+      confirmText: b.savedAmount > 0 ? "Release & Delete" : "Delete goal",
       destructive: true,
       variant: "error",
       onConfirm: () => {
@@ -440,8 +496,11 @@ export function SavingsGoalsScreen() {
   };
 
   const handleStatusChange = (id: string, nextStatus: GoalStatus) => {
-    const action = () => {
-      void updateBackendGoalStatus(id, { status: nextStatus }).catch((err) =>
+    const runStatus = (archiveAction?: "release" | "keep_reserved") => {
+      void updateBackendGoalStatus(id, {
+        status: nextStatus,
+        ...(archiveAction ? { archiveAction } : {}),
+      }).catch((err) =>
         showMessage({
           title: "Couldn’t update status",
           message: err instanceof Error ? err.message : "Please try again.",
@@ -450,14 +509,36 @@ export function SavingsGoalsScreen() {
       );
     };
     if (nextStatus === "archived") {
-      showConfirm({
-        title: "Archive goal?",
-        message: "Archived goals cannot receive new contributions until restored.",
-        confirmText: "Archive",
-        onConfirm: action,
-      });
+      const targetGoal =
+        backendGoals.find((g) => g._id === id) ?? goalDetails?.goal ?? null;
+      const saved = targetGoal?.savedAmount ?? 0;
+      if (saved > 0) {
+        Alert.alert(
+          "Archive goal with saved funds",
+          `This goal has ${money(saved)} reserved. Release it back to your available balance or keep it reserved?`,
+          [
+            { text: "Cancel", style: "cancel" },
+            {
+              text: "Keep Reserved",
+              onPress: () => runStatus("keep_reserved"),
+            },
+            {
+              text: "Release to Available",
+              style: "destructive",
+              onPress: () => runStatus("release"),
+            },
+          ],
+        );
+      } else {
+        showConfirm({
+          title: "Archive goal?",
+          message: "Archived goals cannot receive new contributions until restored.",
+          confirmText: "Archive",
+          onConfirm: () => runStatus("keep_reserved"),
+        });
+      }
     } else {
-      action();
+      runStatus();
     }
   };
 
@@ -488,7 +569,9 @@ export function SavingsGoalsScreen() {
         <Text style={styles.summaryAmount}>
           {sessionChecked ? money(totalSaved) : "—"}
         </Text>
-        <Text style={styles.summarySub}>{activeGoalsCount} active goals</Text>
+        <Text style={styles.summarySub}>
+          {activeGoalsCount} active {activeGoalsCount === 1 ? "goal" : "goals"}
+        </Text>
       </View>
 
       {isAuthenticated ? (
@@ -759,20 +842,24 @@ export function SavingsGoalsScreen() {
           secureTextEntry={hideBalance}
           placeholder="50000"
         />
-        <FormInput
-          label="Monthly contribution (optional)"
-          value={monthly}
-          onChangeText={setMonthly}
-          keyboardType="decimal-pad"
-          secureTextEntry={hideBalance}
-          placeholder="5000"
-        />
-        <FormInput
-          label="Target date (optional)"
-          value={targetDate}
-          onChangeText={setTargetDate}
-          placeholder="YYYY-MM-DD"
-        />
+        {editing || editingBackend ? (
+          <>
+            <FormInput
+              label="Monthly contribution (optional)"
+              value={monthly}
+              onChangeText={setMonthly}
+              keyboardType="decimal-pad"
+              secureTextEntry={hideBalance}
+              placeholder="5000"
+            />
+            <FormInput
+              label="Target date (optional)"
+              value={targetDate}
+              onChangeText={setTargetDate}
+              placeholder="YYYY-MM-DD"
+            />
+          </>
+        ) : null}
         <Action
           title={editing || editingBackend ? "Save changes" : "Create goal"}
           loading={isCreating || isUpdating}
@@ -842,6 +929,28 @@ export function SavingsGoalsScreen() {
         }}
         onChangeStatus={(nextStatus) => {
           if (detailsGoalId) handleStatusChange(detailsGoalId, nextStatus);
+        }}
+        onDeleteContribution={(contribution) => {
+          if (!detailsGoalId) return;
+          showConfirm({
+            title: "Delete contribution?",
+            message: `This voids the ${money(contribution.amount)} ${contribution.direction === "allocate" ? "contribution" : "withdrawal"} and updates the goal and reserved account balance.`,
+            confirmText: "Delete",
+            destructive: true,
+            variant: "error",
+            onConfirm: async () => {
+              try {
+                await deleteBackendContribution(detailsGoalId, contribution._id);
+              } catch (err) {
+                showMessage({
+                  title: "Couldn’t delete contribution",
+                  message:
+                    err instanceof Error ? err.message : "Please try again.",
+                  variant: "error",
+                });
+              }
+            },
+          });
         }}
         onEdit={() => {
           if (goalDetails?.goal) {

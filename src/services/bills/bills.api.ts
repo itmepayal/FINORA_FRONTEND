@@ -46,6 +46,15 @@ export async function getBillHistoryApi(
   });
 }
 
+export async function getDeletedBillsApi(
+  params: { page?: number; limit?: number } = {},
+): Promise<BillHistoryResponse> {
+  const qs = buildQuery(params as Record<string, unknown>);
+  return apiRequest<BillHistoryResponse>(`/bills/deleted${qs}`, {
+    method: "GET",
+  });
+}
+
 export async function getBillsApi(
   params: ListBillsParams = {},
 ): Promise<ListBillsResponse> {
@@ -104,5 +113,60 @@ export async function payBillApi(
         ? { "Idempotency-Key": payload.idempotencyKey }
         : undefined,
     },
+  );
+}
+
+export async function pauseSubscriptionApi(id: string): Promise<BackendBill> {
+  const data = await apiRequest<{ bill: BackendBill }>(
+    `/bills/${encodeURIComponent(id)}/pause`,
+    { method: "POST" },
+  );
+  return data.bill;
+}
+
+export async function resumeSubscriptionApi(id: string): Promise<BackendBill> {
+  const data = await apiRequest<{ bill: BackendBill }>(
+    `/bills/${encodeURIComponent(id)}/resume`,
+    { method: "POST" },
+  );
+  return data.bill;
+}
+
+export async function cancelSubscriptionApi(
+  id: string,
+  reason?: string | null,
+): Promise<BackendBill> {
+  const data = await apiRequest<{ bill: BackendBill }>(
+    `/bills/${encodeURIComponent(id)}/cancel`,
+    { method: "POST", body: reason ? { reason } : {} },
+  );
+  return data.bill;
+}
+
+export async function restoreBillApi(id: string): Promise<BackendBill> {
+  const data = await apiRequest<{ bill: BackendBill }>(
+    `/bills/${encodeURIComponent(id)}/restore`,
+    { method: "POST" },
+  );
+  return data.bill;
+}
+
+export async function snoozeBillApi(
+  id: string,
+  snoozeDays = 1,
+): Promise<BackendBill> {
+  const data = await apiRequest<{ bill: BackendBill }>(
+    `/bills/${encodeURIComponent(id)}/snooze`,
+    { method: "POST", body: { snoozeDays } },
+  );
+  return data.bill;
+}
+
+export async function undoBillPaymentApi(
+  id: string,
+): Promise<{ bill: BackendBill; undone: boolean }> {
+  return apiRequest<{ bill: BackendBill; undone: boolean }>(
+    `/bills/${encodeURIComponent(id)}/undo-payment`,
+    { method: "POST" },
   );
 }

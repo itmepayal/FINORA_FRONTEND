@@ -1,4 +1,10 @@
 import { useDashboardStore } from "../../../store/dashboard/dashboard.store";
+import { refreshFinanceData } from "../../../store/financeRefresh";
+import { useBillsStore } from "../../../store/bills/bills.store";
+import { useAccountsStore } from "../../../store/accounts/accounts.store";
+import { useTransactionStore } from "../../../store/transaction/transaction.store";
+import { useAnalyticsStore } from "../../../store/analytics/analytics.store";
+import { resolveDashboardRecentTransactions } from "../../../features/dashboard/dashboardUtils";
 import * as dashboardApi from "../dashboard.api";
 import type {
   DashboardCashflowResponse,
@@ -155,5 +161,82 @@ describe("useDashboardStore — Dashboard API Integration", () => {
     state.resetStore();
     expect(useDashboardStore.getState().overview).toBeNull();
     expect(useDashboardStore.getState().overviewError).toBeNull();
+  });
+
+  it("resolveDashboardRecentTransactions never falls back to stale Zustand transactions when backend returns []", () => {
+    const staleLocal = [
+      {
+        id: "stale-1",
+        name: "Netflix",
+        category: "Bills",
+        date: "2026-12-17T00:00:00.000Z",
+        amount: -250,
+        type: "expense" as const,
+        icon: "receipt",
+      },
+    ];
+
+    const emptyWhenAuthed = resolveDashboardRecentTransactions({
+      isAuthenticated: true,
+      overview: { ...sampleOverview, recentTransactions: [] },
+      activeTransactions: staleLocal,
+    });
+    expect(emptyWhenAuthed).toEqual([]);
+
+    const populatedWhenAuthed = resolveDashboardRecentTransactions({
+      isAuthenticated: true,
+      overview: {
+        ...sampleOverview,
+        recentTransactions: [
+          {
+            _id: "tx-99",
+            name: "Groceries",
+            type: "expense",
+            amount: 450,
+            amountPaise: 45000,
+            occurredAt: "2026-12-17T10:00:00.000Z",
+          },
+        ],
+      },
+      activeTransactions: staleLocal,
+    });
+    expect(populatedWhenAuthed).toHaveLength(1);
+    expect(populatedWhenAuthed[0].id).toBe("tx-99");
+
+    const fallbackWhenUnavailable = resolveDashboardRecentTransactions({
+      isAuthenticated: true,
+      overview: null,
+      activeTransactions: staleLocal,
+    });
+    expect(fallbackWhenUnavailable).toHaveLength(1);
+    expect(fallbackWhenUnavailable[0].id).toBe("stale-1");
+  });
+
+  it("refreshFinanceData refreshes both dashboard overview and cashflow using selected range", async () => {
+    useDashboardStore.setState({ cashflowRange: "3M" });
+    const billsSpy = jest.spyOn(useBillsStore.getState(), "fetchAllBillsData").mockResolvedValue(undefined);
+    const ovSpy = jest.spyOn(dashboardApi, "getDashboardOverviewApi").mockResolvedValue(sampleOverview);
+    const cfSpy = jest.spyOn(dashboardApi, "getDashboardCashflowApi").mockResolvedValue({
+      range: "3M",
+      startDate: "2026-10-01T00:00:00.000Z",
+      endDate: "2026-12-31T23:59:59.999Z",
+      series: [],
+    });
+    const accSpy = jest.spyOn(useAccountsStore.getState(), "fetchAccounts").mockResolvedValue([]);
+    const accSumSpy = jest.spyOn(useAccountsStore.getState(), "fetchAccountsSummary").mockResolvedValue(null);
+    const txSpy = jest.spyOn(useTransactionStore.getState(), "fetchTransactions").mockResolvedValue(undefined);
+    const txSumSpy = jest.spyOn(useTransactionStore.getState(), "fetchTransactionSummary").mockResolvedValue(undefined);
+    const analyticsSpy = jest.spyOn(useAnalyticsStore.getState(), "fetchOverview").mockResolvedValue(null);
+
+    await refreshFinanceData();
+
+    expect(billsSpy).toHaveBeenCalledTimes(1);
+    expect(ovSpy).toHaveBeenCalledTimes(1);
+    expect(cfSpy).toHaveBeenCalledWith({ range: "3M" });
+    expect(accSpy).toHaveBeenCalledTimes(1);
+    expect(accSumSpy).toHaveBeenCalledTimes(1);
+    expect(txSpy).toHaveBeenCalledTimes(1);
+    expect(txSumSpy).toHaveBeenCalledTimes(1);
+    expect(analyticsSpy).toHaveBeenCalledWith({ force: true });
   });
 });
